@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { DEFAULT_SETTINGS, parseOptions, readAgentConfig, UsageError } from "./config.ts";
+
+function dir(files: Record<string, unknown>): string {
+  const d = mkdtempSync(join(tmpdir(), "vuln-bot-config-"));
+  for (const [name, data] of Object.entries(files)) writeFileSync(join(d, name), typeof data === "string" ? data : JSON.stringify(data));
+  return d;
+}
+const DEFAULT = {
+  "settings.json": { vulnBot: { fixer: "bob", commitPrefix: "chore(deps):", limits: { sessionMinutes: 45, idleMinutes: 20 } } },
+  "acp.json": { agents: { bob: { command: "node", args: ["${ACTION_ROOT}/node_modules/@ibm/bob/dist/bob.js", "acp"] } } },
+};
+
+describe("agent directories", () => {
+  test("the default: ${ACTION_ROOT} and node replaced", () => {
+    const c = readAgentConfig(undefined, { defaultDir: dir(DEFAULT), root: "/opt/vuln-bot" });
+    assert.deepEqual(c.settings, DEFAULT_SETTINGS);
+    assert.deepEqual(c.fixer, { command: process.execPath, args: ["/opt/vuln-bot/node_modules/@ibm/bob/dist/bob.js", "acp"] });
+  });
+
+  test("a repository directory is merged over it: settings key by key, agents by name", () => {
+    const repo = dir({
+      "settings.json": { vulnBot: { fixer: "other", reviewers: ["alice"], limits: { idleMinutes: 5 } }, unrelated: true },
+      "acp.json": { agents: { other: { command: "/usr/bin/other-agent", env: { A: "1" }, model: "m-1" } } },
+    });
+    const c = readAgentConfig(repo, { defaultDir: dir(DEFAULT), root: "/r" });
+    assert.deepEqual(c.settings, { fixer: "other", commitPrefix: "chore(deps):", reviewers: ["alice"], limits: { sessionMinutes: 45, idleMinutes: 5 } });
+    assert.deepEqual(Object.keys(c.agents).sort(), ["bob", "other"]);
+    assert.deepEqual(c.fixer, { command: "/usr/bin/other-agent", env: { A: "1" }, model: "m-1" });
+  });
+
+  test("a repository agent of the same name replaces the default one", () => {
+    const repo = dir({ "acp.json": { agents: { bob: { command: "/bin/bob" } } } });
+    assert.deepEqual(readAgentConfig(repo, { defaultDir: dir(DEFAULT) }).fixer, { command: "/bin/bob" });
+  });
+
+  test("invalid configuration is a usage error", () => {
+    const base = dir(DEFAULT);
+    for (const files of [
+      { "acp.json": { agents: { "bad name": { command: "x" } } } },
+      { "acp.json": { agents: { bob: { command: "" } } } },
+      { "acp.json": { agents: { bob: { command: "x", args: [1] } } } },
+      { "acp.json": "{not json" },
+      { "settings.json": { vulnBot: { fixer: "nobody" } } },
+      { "settings.json": { vulnBot: { limits: { sessionMinutes: -1 } } } },
+      { "settings.json": { vulnBot: { reviewers: ["@x y"] } } },
+      { "settings.json": { vulnBot: { commitPrefix: "a\nb" } } },
+    ]) {
+      assert.throws(() => readAgentConfig(dir(files), { defaultDir: base }), UsageError, JSON.stringify(files));
+    }
+    assert.throws(() => readAgentConfig(join(base, "missing"), { defaultDir: base }), /does not exist/);
+  });
+});
+
+describe("command-line options", () => {
+  test("defaults, and empty values count as unset", () => {
+    const o = parseOptions(["--ids", "", "--agent-dir", "", "--mode", ""], {});
+    assert.equal(o.mode, "dry-run");
+    assert.equal(o.severity, "high");
+    assert.equal(o.ids, undefined);
+    assert.equal(o.agentDir, undefined);
+    assert.equal(o.onDefaultBranch, true);
+  });
+
+  test("every option", () => {
+    const o = parseOptions(
+      ["--mode", "full", "--severity", "Critical", "--ids", "cve-1, CVE-2,cve-1", "--repo", "o/r", "--on-default-branch", "false", "--sha", "a".repeat(40), "--run-url", "https://github.com/o/r/actions/runs/1", "--deadline", "1800000000", "--checkout", "/c", "--report", "/r.json", "--plan", "/p.json", "--fix-dir", "/f", "--runs-dir", "/runs", "--agent-dir", "/a"],
+      {},
+    );
+    assert.deepEqual(o, {
+      mode: "full",
+      severity: "critical",
+      ids: ["CVE-1", "CVE-2"],
+      repo: "o/r",
+      onDefaultBranch: false,
+      sha: "a".repeat(40),
+      runUrl: "https://github.com/o/r/actions/runs/1",
+      deadline: 1_800_000_000_000,
+      checkout: "/c",
+      report: "/r.json",
+      plan: "/p.json",
+      fixDir: "/f",
+      runsDir: "/runs",
+      agentDir: "/a",
+    });
+  });
+
+  test("--repo overrides GITHUB_REPOSITORY", () => {
+    assert.equal(parseOptions([], { GITHUB_REPOSITORY: "env/repo" }).repo, "env/repo");
+    assert.equal(parseOptions(["--repo", "flag/repo"], { GITHUB_REPOSITORY: "env/repo" }).repo, "flag/repo");
+  });
+
+  test("an invalid value is a usage error", () => {
+    for (const args of [["--mode", "yolo"], ["--severity", "urgent"], ["--ids", "a b;c"], ["--repo", "x"], ["--on-default-branch", "yes"], ["--sha", "abc"], ["--run-url", "http://x/y"], ["--deadline", "soon"], ["--unknown", "1"], ["positional"]]) {
+      assert.throws(() => parseOptions(args, {}), UsageError, args.join(" "));
+    }
+  });
+});

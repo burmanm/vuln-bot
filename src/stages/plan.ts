@@ -1,0 +1,187 @@
+/**
+ * The plan stage (item 21), in the scan-plan job: the Mend report and the
+ * bot's issues into issue writes and `plan.json`.
+ *
+ * 1. `--on-default-branch false` forces `dry-run`: issues track the default
+ *    branch only.
+ * 2. An unusable report changes nothing and fails the run (CUJ 6).
+ * 3. Unless the mode is `dry-run`, the actions are carried out in order:
+ *    labels; opens, reopens and updates; closes; recorded attempts. A failed
+ *    write is recorded and the stage goes on; it then exits 1, so the fix
+ *    and publish jobs do not run and the next night starts again from
+ *    GitHub's state (R-3).
+ * 4. `plan.json`, the outputs `mode`, `ids` and `has-fix-work`, the record
+ *    and the summary are written in every mode.
+ */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { type Action, plan, type PlanResult } from "../core/planner.ts";
+import type { SummaryRow } from "../core/render.ts";
+import { type Finding, type Plan, type ScanResult } from "../core/schemas.ts";
+import type { Options } from "../config.ts";
+import { clientFromEnv } from "../github/client.ts";
+import { Repo, type RepoIssue } from "../github/repo.ts";
+import { appendSummary, writeOutputs, writeRecord } from "../record.ts";
+import { readMend } from "../sources/mend.ts";
+import { errorText, runIdOf, type StageContext } from "./context.ts";
+
+export interface ActionResult {
+  kind: Action["kind"];
+  id?: string;
+  issue?: number;
+  outcome: "done" | "skipped" | "failed";
+  reason: string;
+  error?: string;
+}
+
+export function planPath(o: Pick<Options, "plan" | "runsDir">): string {
+  if (o.plan !== undefined) return o.plan;
+  if (o.runsDir !== undefined) return join(o.runsDir, "plan.json");
+  throw new Error("give --plan or --runs-dir");
+}
+
+export async function runPlanStage(o: Options, ctx: StageContext): Promise<number> {
+  const { env, io } = ctx;
+  const now = ctx.now ?? Date.now;
+  if (o.runsDir === undefined) throw new Error("give --runs-dir, where run records go");
+  const runsDir = o.runsDir;
+  const mode = o.onDefaultBranch ? o.mode : "dry-run";
+  const run = runIdOf(env);
+  const record: Record<string, unknown> = {
+    job: "plan",
+    run,
+    requestedMode: o.mode,
+    mode,
+    onDefaultBranch: o.onDefaultBranch,
+    severity: o.severity,
+    ids: o.ids ?? null,
+    startedAt: new Date(now()).toISOString(),
+  };
+  const finish = (code: number, summary: Parameters<typeof appendSummary>[0]) => {
+    record.finishedAt = new Date(now()).toISOString();
+    record.exitCode = code;
+    writeRecord(runsDir, "plan", record, env);
+    appendSummary(summary, env);
+    return code;
+  };
+  if (mode !== o.mode) io.stderr(`vuln-bot: not on the default branch, so the mode is dry-run instead of ${o.mode}\n`);
+
+  if (o.repo === undefined) throw new Error("no repository: give --repo or set GITHUB_REPOSITORY");
+  if (o.sha === undefined) throw new Error("give --sha, the scanned commit");
+  if (o.report === undefined) throw new Error("give --report, the Mend report");
+
+  const scan: ScanResult = readMend(o.report, o.checkout, o.sha);
+  if (!scan.usable) {
+    record.scan = scan;
+    writeOutputs({ mode, ids: "", "has-fix-work": "false" }, env);
+    io.stderr(`vuln-bot: the scan is not usable: ${scan.reason}\n`);
+    return finish(1, { title: "vuln-bot plan: the scan is not usable", message: `${scan.reason}. No issue was changed.`, rows: [] });
+  }
+  record.scan = { sha: scan.sha, reportDigest: scan.reportDigest, trees: scan.trees, ids: scan.findings.map((f) => `${f.id} (${f.severity})`) };
+  record.findings = scan.findings;
+
+  const repo = new Repo(clientFromEnv(env, { ...(ctx.fetch ? { fetch: ctx.fetch } : {}), log: (l) => io.stderr(`${l}\n`) }), o.repo);
+  const issues: RepoIssue[] = await repo.listBotIssues();
+  const result: PlanResult = plan({
+    scan,
+    issues,
+    config: { severity: o.severity, mode, ...(o.ids !== undefined ? { onlyIds: o.ids } : {}) },
+    run: { id: run, ...(o.runUrl !== undefined ? { url: o.runUrl } : {}), at: new Date(now()).toISOString() },
+  });
+  record.issues = issues.map((i) => ({ number: i.number, state: i.state, id: i.marker?.id ?? null, latestPr: i.latestPr ?? null, labels: i.labels }));
+  record.actions = result.actions.map(({ kind, reason, ...rest }) => ({ kind, reason, ...("id" in rest ? { id: rest.id } : {}), ...("number" in rest ? { number: rest.number } : {}) }));
+  record.fixReasons = result.fixReasons;
+
+  const issueNumbers: Record<string, number> = { ...result.issueNumbers };
+  const results: ActionResult[] = mode === "dry-run" ? result.actions.map((a) => skipped(a)) : await carryOut(repo, result.actions, issueNumbers);
+  record.results = results;
+  const failed = results.filter((r) => r.outcome === "failed");
+
+  // An ID whose issue could not be opened has no issue to record on: no fix work for it.
+  const fixFindings: Finding[] = result.fix.findings.filter((f) => mode === "dry-run" || Object.hasOwn(issueNumbers, f.id));
+  const planFile: Plan = {
+    run,
+    mode,
+    scanSha: scan.sha,
+    fix: { ids: fixFindings.map((f) => f.id), findings: fixFindings },
+    issueNumbers,
+    retryLabelSeen: result.retryLabelSeen,
+  };
+  const file = planPath({ ...o, runsDir });
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(planFile, null, 2)}\n`);
+  record.plan = planFile;
+
+  const hasFixWork = planFile.fix.ids.length > 0 && mode !== "issues";
+  writeOutputs({ mode, ids: planFile.fix.ids.join(","), "has-fix-work": String(hasFixWork) }, env);
+  io.stderr(`vuln-bot: ${scan.findings.length} findings, ${result.actions.length - 1} actions, ${failed.length} failed, fix work: ${planFile.fix.ids.join(", ") || "none"}\n`);
+
+  const severities = new Map(scan.findings.map((f) => [f.id, f.severity]));
+  const rows: SummaryRow[] = [];
+  for (const r of results) {
+    if (r.kind === "ensure-labels" && r.outcome !== "failed") continue;
+    rows.push({ id: r.id ?? "", severity: r.id !== undefined ? (severities.get(r.id) ?? "") : "", ...(r.issue !== undefined ? { issue: r.issue } : {}), action: r.kind, outcome: r.outcome, reason: r.error !== undefined ? `${r.reason}: ${r.error}` : r.reason });
+  }
+  for (const id of planFile.fix.ids) {
+    rows.push({ id, severity: severities.get(id) ?? "", ...(issueNumbers[id] !== undefined ? { issue: issueNumbers[id] } : {}), action: "fix", outcome: hasFixWork ? "planned" : "skipped", reason: result.fixReasons[id] ?? "" });
+  }
+  const notes = (note: string) => result.actions.flatMap((a) => (a.kind === "note-pr" && a.note === note ? [a.pr] : []));
+  return finish(failed.length > 0 ? 1 : 0, {
+    title: `vuln-bot plan (${mode})`,
+    ...(failed.length > 0 ? { message: `${failed.length} GitHub write(s) failed, so this run stops here; the next run starts again from GitHub's state.` } : {}),
+    rows,
+    conflicting: notes("conflicting"),
+    unknownMergeState: notes("merge-state-unknown"),
+    obsolete: notes("obsolete"),
+  });
+}
+
+function skipped(a: Action): ActionResult {
+  return { kind: a.kind, ...("id" in a ? { id: a.id } : {}), ...("number" in a ? { issue: a.number } : {}), outcome: a.kind === "note-pr" ? "done" : "skipped", reason: a.kind === "note-pr" ? a.reason : `dry-run: ${a.reason}` };
+}
+
+const ORDER: Record<Action["kind"], number> = { "ensure-labels": 0, "open-issue": 1, "reopen-issue": 1, "update-issue": 1, "close-issue": 2, "record-attempt": 3, "note-pr": 4 };
+
+/** Carry out the actions in the design's order; a failed write is recorded and the rest go on. */
+async function carryOut(repo: Repo, actions: readonly Action[], issueNumbers: Record<string, number>): Promise<ActionResult[]> {
+  const out: ActionResult[] = [];
+  const sorted = [...actions].sort((a, b) => ORDER[a.kind] - ORDER[b.kind]);
+  for (const a of sorted) {
+    const base = { kind: a.kind, ...("id" in a ? { id: a.id } : {}), ...("number" in a ? { issue: a.number } : {}), reason: a.reason };
+    try {
+      switch (a.kind) {
+        case "ensure-labels":
+          await repo.ensureLabels(a.labels);
+          break;
+        case "open-issue": {
+          const number = await repo.createIssue({ id: a.id, title: a.title, body: a.body, labels: ["vuln-bot"] });
+          issueNumbers[a.id] = number;
+          Object.assign(base, { issue: number });
+          await repo.comment(number, a.comment);
+          break;
+        }
+        case "reopen-issue":
+          await repo.setIssueState(a.number, "open", { ...(a.title !== undefined ? { title: a.title } : {}), ...(a.body !== undefined ? { body: a.body } : {}) });
+          await repo.comment(a.number, a.comment);
+          break;
+        case "update-issue":
+          await repo.updateIssue(a.number, { ...(a.title !== undefined ? { title: a.title } : {}), ...(a.body !== undefined ? { body: a.body } : {}) });
+          break;
+        case "close-issue":
+          await repo.comment(a.number, a.comment);
+          await repo.setIssueState(a.number, "closed");
+          break;
+        case "record-attempt":
+          await repo.updateIssue(a.number, { body: a.body, ...(a.title !== undefined ? { title: a.title } : {}) });
+          if (a.comment !== undefined) await repo.comment(a.number, a.comment);
+          break;
+        case "note-pr":
+          break;
+      }
+      out.push({ ...base, outcome: "done" });
+    } catch (e) {
+      out.push({ ...base, outcome: "failed", error: errorText(e) });
+    }
+  }
+  return out;
+}

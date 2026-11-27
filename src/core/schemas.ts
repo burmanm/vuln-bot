@@ -3,7 +3,7 @@
  * on GitHub carry a version field (`v`): the files handed between jobs are
  * written and read by the same vuln-bot commit within one run.
  */
-import { Type, type Static } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 
 export const SEVERITIES = ["low", "medium", "high", "critical"] as const;
@@ -172,7 +172,7 @@ export const FixResult = Type.Object({ results: Type.Array(FixResultEntry) }, { 
 export type FixResult = Static<typeof FixResult>;
 
 /** The first few schema errors as one line, for records and correction prompts. */
-export function schemaErrors(schema: Parameters<typeof Value.Errors>[0], value: unknown): string {
+export function schemaErrors(schema: TSchema, value: unknown): string {
   return [...Value.Errors(schema, value)]
     .slice(0, 5)
     .map((e) => `${e.instancePath || "/"}: ${e.message}`)

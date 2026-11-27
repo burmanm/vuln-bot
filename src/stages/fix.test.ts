@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, test } from "node:test";
+import { parseOptions } from "../config.ts";
+import type { Finding, Plan, Session } from "../core/schemas.ts";
+import { makeRepo, writeFiles } from "../testing/git-repo.ts";
+import { FIX_FILES, runFixStage } from "./fix.ts";
+
+const FAKE = join(dirname(fileURLToPath(import.meta.url)), "..", "agent", "acp", "fake-agent.ts");
+const SECRET = "ghs_secretTokenValue0123";
+const RESULT = { results: [{ id: "CVE-1", status: "fixed", from: "33.4.8-jre", to: "33.7.2-jre", files: ["gradle.properties"], note: `done ${SECRET}` }] };
+
+const finding: Finding = {
+  id: "CVE-1",
+  severity: "high",
+  score: 7.5,
+  url: "https://mend.test/CVE-1",
+  description: "d",
+  published: "",
+  libraries: [{ file: "guava-33.4.8-jre.jar", sha1: "", dependencyFiles: ["build.gradle"] }],
+  fix: { available: true, text: "com.google.guava:guava:33.7.2", url: "" },
+};
+
+function setup(o: { scenario?: string; files?: Record<string, string>; env?: Record<string, string>; deadline?: number; headOverride?: string; settings?: unknown } = {}) {
+  const repo = makeRepo(o.files ?? { "build.gradle": "plugins {}\n", "gradle.properties": "guavaVersion=33.4.8-jre\n" });
+  const work = mkdtempSync(join(tmpdir(), "vuln-bot-fix-"));
+  const plan: Plan = { run: "9-1", mode: "full", scanSha: o.headOverride ?? repo.sha, fix: { ids: ["CVE-1"], findings: [finding] }, issueNumbers: { "CVE-1": 3 }, retryLabelSeen: [] };
+  writeFileSync(join(work, "plan.json"), JSON.stringify(plan));
+  const agentDir = join(work, "agent");
+  writeFiles(agentDir, {
+    "acp.json": JSON.stringify({ agents: { fake: { command: "node", args: [FAKE, o.scenario ?? "fix"] } } }),
+    "settings.json": JSON.stringify(o.settings ?? { vulnBot: { fixer: "fake" } }),
+  });
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH ?? "",
+    VULN_BOT_TOKEN: SECRET,
+    GITHUB_RUN_ID: "9",
+    FAKE_ACP_LOG: join(work, "agent.log"),
+    FAKE_WRITE: "gradle.properties=guavaVersion=33.7.2-jre\\n",
+    FAKE_FINAL_TEXT: `Done.\n\n\`\`\`json\n${JSON.stringify(RESULT)}\n\`\`\``,
+    ...o.env,
+  };
+  const args = ["--checkout", repo.dir, "--plan", join(work, "plan.json"), "--fix-dir", join(work, "fix"), "--runs-dir", join(work, "runs"), "--agent-dir", agentDir, "--repo", "o/r", ...(o.deadline !== undefined ? ["--deadline", String(o.deadline)] : [])];
+  const read = (name: string) => readFileSync(join(work, "fix", name), "utf8");
+  const session = (): Session => JSON.parse(read(FIX_FILES.session));
+  const record = () => JSON.parse(readFileSync(join(work, "runs", "9-1", "fix.json"), "utf8"));
+  const err: string[] = [];
+  return { repo, work, env, args, read, session, record, err, run: (signal?: AbortSignal) => runFixStage(parseOptions(args, {}), { env, io: { stdout: () => {}, stderr: (t) => void err.push(t) }, ...(signal ? { signal } : {}) }) };
+}
+
+describe("the fix stage", { timeout: 60_000 }, () => {
+  test("a finished session: session.json, result.json, patch.diff, transcript and record", async () => {
+    const s = setup();
+    assert.equal(await s.run(), 0, s.err.join(""));
+    const session = s.session();
+    assert.equal(session.endedBy, "finished");
+    assert.equal(session.started, true);
+    assert.equal(session.treeChanged, true);
+    assert.equal(JSON.parse(s.read(FIX_FILES.result)).results[0].status, "fixed");
+    assert.match(s.read(FIX_FILES.patch), /\+guavaVersion=33\.7\.2-jre/);
+    assert.match(s.record().prompt, /## 4\. The build\n\nThis is a Gradle build/);
+    assert.equal(s.record().permissions.length, 1);
+  });
+
+  test("the transcript and the record are redacted", async () => {
+    const s = setup();
+    await s.run();
+    assert.ok(!s.read(FIX_FILES.transcript).includes(SECRET));
+    assert.ok(s.read(FIX_FILES.transcript).includes("[redacted]"));
+    assert.ok(!readFileSync(join(s.work, "runs", "9-1", "fix.json"), "utf8").includes(SECRET));
+    assert.ok(!s.read("record.json").includes(SECRET));
+  });
+
+  test("HEAD differs from scanSha: a config error, exit 0, the agent not started", async () => {
+    const s = setup({ headOverride: "f".repeat(40) });
+    assert.equal(await s.run(), 0);
+    assert.deepEqual(s.session(), { started: false, treeChanged: false, endedBy: "error", errorKind: "config", wallMs: 0, toolCalls: 0 });
+    assert.match(s.record().error, /not the scanned commit/);
+    assert.equal(existsSync(join(s.work, "agent.log")), false);
+    assert.equal(s.read(FIX_FILES.patch), "");
+  });
+
+  test("a repository that is not Gradle: a config error", async () => {
+    const s = setup({ files: { "go.mod": "module x\n" } });
+    assert.equal(await s.run(), 0);
+    assert.equal(s.session().errorKind, "config");
+    assert.match(s.record().error, /not a Gradle build/);
+  });
+
+  test("an invalid agent configuration: a config error", async () => {
+    const s = setup({ settings: { vulnBot: { fixer: "nobody" } } });
+    assert.equal(await s.run(), 0);
+    assert.equal(s.session().errorKind, "config");
+  });
+
+  test("the deadline shortens the session limit", async () => {
+    const s = setup({ scenario: "hang", deadline: Math.floor(Date.now() / 1000) + 1 });
+    const started = Date.now();
+    assert.equal(await s.run(), 0);
+    assert.ok(Date.now() - started < 45_000);
+    assert.ok(s.record().limits.sessionMs <= 1000);
+    assert.match(s.record().error, /session limit/);
+    assert.notEqual(s.session().endedBy, "finished");
+  });
+
+  test("an abort mid-session still writes session.json, the record and the patch", async () => {
+    const s = setup({ scenario: "hang", env: { FAKE_WRITE: "" } });
+    writeFiles(s.repo.dir, { "gradle.properties": "guavaVersion=33.7.2-jre\n" });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 500);
+    assert.equal(await s.run(controller.signal), 0);
+    assert.equal(s.session().endedBy, "cancelled");
+    assert.equal(s.session().treeChanged, true);
+    assert.match(s.read(FIX_FILES.patch), /33\.7\.2/);
+    assert.equal(existsSync(join(s.work, "fix", FIX_FILES.result)), false);
+    assert.match(s.record().error, /cancelled/);
+  });
+
+  test("no valid result after the correction round: no result.json, the reason in the record", async () => {
+    const s = setup({ env: { FAKE_FINAL_TEXT: "I could not do it." } });
+    assert.equal(await s.run(), 0);
+    assert.equal(existsSync(join(s.work, "fix", FIX_FILES.result)), false);
+    assert.match(s.record().resultError, /no ```json block/);
+  });
+});

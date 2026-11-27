@@ -1,0 +1,17 @@
+{
+  "name": "vuln-bot-pi-command",
+  "private": true,
+  "version": "0.0.0",
+  "description": "vuln-bot as a pi package: the /vuln-bot command. Design: docs/designs/vuln-bot.md (item 35).",
+  "type": "module",
+  "keywords": [],
+  "pi": {
+    "extensions": ["./command/index.ts"],
+    "changelogPath": ""
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  }
+}

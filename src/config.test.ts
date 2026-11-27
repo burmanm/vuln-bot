@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -99,4 +99,13 @@ describe("command-line options", () => {
       assert.throws(() => parseOptions(args, {}), UsageError, args.join(" "));
     }
   });
+});
+
+test("the shipped agent directory starts bob from this install", () => {
+  const c = readAgentConfig();
+  assert.deepEqual(c.settings, DEFAULT_SETTINGS);
+  assert.equal(c.fixer.command, process.execPath);
+  assert.ok(existsSync(c.fixer.args![0]!), c.fixer.args![0]);
+  assert.match(c.fixer.args![0]!, /node_modules\/@ibm\/bob\/dist\/bob\.js$/);
+  assert.deepEqual(c.fixer.args!.slice(1), ["acp", "--accept-license", "--disable-mcp", "--log-level", "warn"]);
 });

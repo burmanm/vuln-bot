@@ -1,0 +1,7 @@
+{
+  "vulnBot": {
+    "fixer": "bob",
+    "commitPrefix": "chore(deps):",
+    "limits": { "sessionMinutes": 45, "idleMinutes": 20 }
+  }
+}

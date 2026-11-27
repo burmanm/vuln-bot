@@ -28,9 +28,10 @@ import { gradleParagraph, isGradle } from "../ecosystems/gradle.ts";
 import { appendSummary, redact, writeRecord } from "../record.ts";
 import { versions } from "../versions.ts";
 import { errorText, type StageContext } from "./context.ts";
+import { FIX_FILES } from "./fix-files.ts";
 import { git, makePatch } from "./patch.ts";
 
-export const FIX_FILES = { session: "session.json", result: "result.json", patch: "patch.diff", transcript: "transcript.jsonl" } as const;
+export { FIX_FILES };
 
 function configError(message: string): { session: Session; error: string } {
   return { session: { started: false, treeChanged: false, endedBy: "error", errorKind: "config", wallMs: 0, toolCalls: 0 }, error: message };
@@ -111,7 +112,7 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
     record.finishedAt = new Date(now()).toISOString();
     writeRecord(o.runsDir, "fix", record, env);
     // The record also travels with the fix artifact, for the publish job and for people.
-    write("record.json", `${JSON.stringify(redact(record, env), null, 2)}\n`);
+    write(FIX_FILES.record, `${JSON.stringify(redact(record, env), null, 2)}\n`);
     appendSummary(
       {
         title: "vuln-bot fix",

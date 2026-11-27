@@ -1,0 +1,8 @@
+{
+  "agents": {
+    "bob": {
+      "command": "node",
+      "args": ["${ACTION_ROOT}/node_modules/@ibm/bob/dist/bob.js", "acp", "--accept-license", "--disable-mcp", "--log-level", "warn"]
+    }
+  }
+}

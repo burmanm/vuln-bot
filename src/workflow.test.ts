@@ -176,3 +176,15 @@ test("the action: the token only as VULN_BOT_TOKEN, inputs never inside the scri
   assert.deepEqual(Object.keys(action.outputs).sort(), ["has-fix-work", "ids", "mode"]);
   assert.equal(action.runs.steps[0]!.with?.["node-version"], 22);
 });
+
+test("vuln-bot's own CI: read-only, pinned, typecheck and tests on pushes to master and on PRs", () => {
+  const ci = parse(read(".github/workflows/ci.yml")) as { on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, Job> };
+  assert.deepEqual(Object.keys(ci.on).sort(), ["pull_request", "push"]);
+  assert.deepEqual(ci.on.push, { branches: ["master"] });
+  assert.deepEqual(ci.permissions, {});
+  const check = ci.jobs.check!;
+  assert.deepEqual(check.permissions, { contents: "read" });
+  for (const s of check.steps) if (s.uses) assert.match(s.uses, PINNED, s.uses);
+  assert.equal(check.steps.find((s) => s.uses?.startsWith("actions/checkout@"))?.with?.["persist-credentials"], false);
+  assert.deepEqual(check.steps.flatMap((s) => (s.run ? [s.run] : [])), ["npm ci --ignore-scripts --no-audit --no-fund", "npm run typecheck", "npm test"]);
+});

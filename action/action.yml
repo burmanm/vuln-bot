@@ -1,0 +1,119 @@
+# vuln-bot's composite action (design item 39): runs one stage through pi on
+# the runner. Pin it by commit SHA. The token goes in as the environment
+# variable VULN_BOT_TOKEN, never as an argument; every input reaches the
+# shell as an environment variable, never inside the script text.
+name: vuln-bot
+description: Run one vuln-bot stage (plan, fix or publish) as the /vuln-bot pi command.
+
+inputs:
+  stage:
+    description: plan, fix or publish
+    required: true
+  token:
+    description: "GitHub token for the stage (plan: the job's GITHUB_TOKEN; publish: the App token). The fix stage needs none."
+    required: false
+    default: ""
+  app-slug:
+    description: The GitHub App's slug, from create-github-app-token (publish; the commit is made as <slug>[bot])
+    required: false
+    default: ""
+  mode:
+    description: dry-run, issues or full
+    required: false
+    default: ""
+  ids:
+    description: Comma-separated vulnerability IDs to limit the run to
+    required: false
+    default: ""
+  severity:
+    description: Lowest severity that gets an issue (plan)
+    required: false
+    default: ""
+  agent-dir:
+    description: The repository's agent directory, merged over vuln-bot's default
+    required: false
+    default: ""
+  report:
+    description: mend-results.json (plan)
+    required: false
+    default: ""
+  plan:
+    description: plan.json (written by plan, read by fix and publish)
+    required: false
+    default: ""
+  fix-dir:
+    description: The fix stage's directory (fix, publish)
+    required: false
+    default: ""
+  sha:
+    description: The scanned commit
+    required: false
+    default: ""
+  on-default-branch:
+    description: "false forces dry-run (plan)"
+    required: false
+    default: ""
+  deadline:
+    description: The fix job's deadline, in epoch seconds (fix)
+    required: false
+    default: ""
+
+outputs:
+  has-fix-work:
+    description: true when the plan has fix work and the mode is not issues (plan)
+    value: ${{ steps.run.outputs.has-fix-work }}
+  mode:
+    description: The mode the plan stage ran in (plan)
+    value: ${{ steps.run.outputs.mode }}
+  ids:
+    description: The fix-work IDs, comma-separated (plan)
+    value: ${{ steps.run.outputs.ids }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 22
+
+    - name: Install vuln-bot
+      shell: bash
+      working-directory: ${{ github.action_path }}/..
+      run: npm ci --ignore-scripts --no-audit --no-fund
+
+    - name: Run the stage
+      id: run
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        VULN_BOT_TOKEN: ${{ inputs.token }}
+        VULN_BOT_APP_SLUG: ${{ inputs.app-slug }}
+        VULN_BOT_ROOT: ${{ github.action_path }}/..
+        IN_STAGE: ${{ inputs.stage }}
+        IN_MODE: ${{ inputs.mode }}
+        IN_IDS: ${{ inputs.ids }}
+        IN_SEVERITY: ${{ inputs.severity }}
+        IN_AGENT_DIR: ${{ inputs.agent-dir }}
+        IN_REPORT: ${{ inputs.report }}
+        IN_PLAN: ${{ inputs.plan }}
+        IN_FIX_DIR: ${{ inputs.fix-dir }}
+        IN_SHA: ${{ inputs.sha }}
+        IN_ON_DEFAULT_BRANCH: ${{ inputs.on-default-branch }}
+        IN_DEADLINE: ${{ inputs.deadline }}
+      run: |
+        node "$VULN_BOT_ROOT/src/cli/main.ts" launch "$IN_STAGE" \
+          --checkout "$GITHUB_WORKSPACE" \
+          --repo "$GITHUB_REPOSITORY" \
+          --runs-dir "$RUNNER_TEMP/vuln-bot/runs" \
+          --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+          --mode "$IN_MODE" \
+          --ids "$IN_IDS" \
+          --severity "$IN_SEVERITY" \
+          --agent-dir "$IN_AGENT_DIR" \
+          --report "$IN_REPORT" \
+          --plan "$IN_PLAN" \
+          --fix-dir "$IN_FIX_DIR" \
+          --sha "$IN_SHA" \
+          --on-default-branch "$IN_ON_DEFAULT_BRANCH" \
+          --deadline "$IN_DEADLINE"

@@ -1,0 +1,119 @@
+# Installing vuln-bot in a repository
+
+This guide sets vuln-bot up in a target repository. The design is
+[designs/vuln-bot.md](designs/vuln-bot.md).
+
+## 1. The GitHub App
+
+vuln-bot opens PRs as a GitHub App, so that the PRs' own `pull_request`
+workflows (the Mend check and CI) run. PRs opened with a job's
+`GITHUB_TOKEN` would not start them.
+
+- **Permissions:** Contents, Pull requests and Issues: read and write. Never
+  give it the Workflows permission: vuln-bot must not be able to change
+  `.github/`.
+- **Installation:** install the App on the target repository.
+- **A private vuln-bot repository:** its Settings → Actions → General →
+  "Access" must allow the target repository to use its action.
+
+## 2. Secrets and variables
+
+Secrets, in the target repository:
+
+| Secret | Purpose |
+| --- | --- |
+| `VULN_BOT_APP_PRIVATE_KEY` | The App's private key; only the publish job uses it |
+| `BOB_API_KEY` | bob's API key, dedicated to vuln-bot, with a provider spending limit where one is offered; only the fix job has it |
+| The repository's Mend secrets | As its own Mend workflow uses them (for example `MEND_USER_KEY`, `MEND_EMAIL`, `MEND_PRODUCTNAME`) |
+
+Variables:
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `VULN_BOT_APP_ID` | The App's ID | required |
+| `VULN_BOT_MODE` | The mode of scheduled runs: `dry-run`, `issues` or `full`. Unset, scheduled runs skip | unset |
+| `VULN_BOT_SEVERITY` | The lowest severity that gets an issue | `high` |
+| `VULN_BOT_AGENT_DIR` | The repository's agent directory, merged over vuln-bot's default | none |
+
+### The repository's agent directory (optional)
+
+`VULN_BOT_AGENT_DIR` names a directory in the repository holding
+`settings.json` and/or `acp.json`. Its `vulnBot` settings are merged over
+the defaults key by key, and its agents over the default agents by name:
+
+```json
+{ "vulnBot": { "reviewers": ["octocat"], "commitPrefix": "chore(deps):", "limits": { "sessionMinutes": 45, "idleMinutes": 20 } } }
+```
+
+| Setting | Default |
+| --- | --- |
+| `vulnBot.fixer` | `bob`: the agent in `acp.json` the fix job starts |
+| `vulnBot.commitPrefix` | `chore(deps):` |
+| `vulnBot.reviewers` | none |
+| `vulnBot.limits.sessionMinutes` | 45 |
+| `vulnBot.limits.idleMinutes` | 20 |
+
+In `acp.json`, `${ACTION_ROOT}` is the vuln-bot install, and a `command` of
+`node` is the Node that runs vuln-bot.
+
+## 3. The workflow
+
+Copy [`workflows/vuln-bot.yml`](../workflows/vuln-bot.yml) to
+`.github/workflows/vuln-bot.yml` in the target repository, then:
+
+1. **Set the action's SHA.** Replace every
+   `VULN_BOT_OWNER/vuln-bot/action@0000…` with the vuln-bot repository and
+   the commit to run.
+2. **Copy the Mend steps** from the repository's Mend workflow into the
+   scan-plan job, replacing the steps marked `REPOSITORY`, with two changes:
+   `--export-results "$RUNNER_TEMP/vuln-bot/mend-results.json"`, and no
+   `--update`. Keep the same CLI, environment, scope and secrets. Download
+   the CLI into `$RUNNER_TEMP`, not the checkout.
+3. **Add the build set-up bob needs** to the fix job: the toolchain, test
+   prerequisites and the environment variables its builds need. bob follows
+   the repository's `AGENTS.md` for building and testing.
+
+Files created by the set-up must be outside the checkout, or covered by
+`.gitignore`: otherwise they end up in the patch, and a binary one makes the
+publish job refuse it.
+
+**Keep the repository's own Mend workflow.** It is the check that runs on
+bot PRs and shows that the fixed IDs are gone.
+
+## 4. Rollout
+
+1. Add the workflow and leave `VULN_BOT_MODE` unset, so scheduled runs skip.
+2. Run the workflow by hand (Actions → vuln-bot → Run workflow), in order:
+   1. `dry-run`: the job summary lists the High and Critical IDs; nothing on
+      GitHub changes. bob still runs when a fix is listed, so the patch can be
+      inspected in the `vuln-bot-fix` artifact.
+   2. `issues`: one issue per ID, and the labels are created. A second
+      `issues` run changes nothing.
+   3. `full`, with `ids` set to one fixable ID: one PR with one `Fixes #N`.
+      `session.json` in the `vuln-bot-fix` artifact shows how bob's session
+      ended.
+3. Once these and the design's E2E steps pass, set `VULN_BOT_MODE=full`.
+4. After a week of nightly runs without errors, remove the `gradle` entry
+   from `.github/dependabot.yml` and keep `github-actions`.
+
+A manual run on a branch other than the default branch is always `dry-run`.
+
+## 5. Day to day
+
+- To retry a blocked ID (after `not-fixed`, `timed-out`, `refused`,
+  `declined` or `not-fixed-after-merge`), add the label
+  `vuln-bot/retry-update` to its issue. vuln-bot removes it once it records
+  the next attempt. It also retries when Mend's fix text changes.
+- When a bot PR conflicts with the default branch, merge the default branch
+  into it by hand; the job summary lists conflicting bot PRs.
+- To stop tracking an ID, add it to Mend's bypass list; vuln-bot has no
+  "won't fix" state.
+- Each run uploads its records (`vuln-bot-record-*`, 30 days) and the fix
+  job's files (`vuln-bot-fix`, 7 days).
+
+## 6. Rollback
+
+- Unset `VULN_BOT_MODE`, set it to `dry-run`, or disable the workflow. Open
+  issues and PRs stay as they are.
+- To remove vuln-bot, delete the workflow file and the `vuln-bot` labels.
+  Nothing else is stored.

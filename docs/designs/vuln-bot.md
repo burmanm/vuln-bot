@@ -1,736 +1,1103 @@
 # vuln-bot
 
 *   **Author:** Michael Burman
-*   **Status:** Proposed
+*   **Status:** Proposed (revised after Goldfish review)
 *   **Date:** 2026-11-27
 
 --------------------------------------------------------------------------------
 
 ## Overview
 
-vuln-bot is a GitHub Actions bot that keeps a repository's dependencies free of
-known vulnerabilities, in the way Dependabot security updates do. The difference
-is where the vulnerability list comes from: vuln-bot reads Mend, the scanner the
-company uses for compliance, instead of GitHub's advisory database.
+vuln-bot is a GitHub Actions bot that works like Dependabot security updates,
+but reads Mend instead of GitHub's advisory database. Mend is the scanner the
+company uses for compliance. vuln-bot tracks the known vulnerabilities in a
+repository's dependencies as GitHub issues, and opens PRs that fix them.
 
-Every night, vuln-bot's workflow in the target repository:
+Every night, vuln-bot's workflow in the target repository does four things:
 
-1.  scans the default branch with the Mend CLI;
-2.  keeps one GitHub issue per High or Critical vulnerability ID in step with
-    the scan: it opens, reopens and closes issues;
-3.  for vulnerabilities that Mend says have a fix and that no open bot PR
-    already covers, has IBM's `bob` agent make the dependency change in a job
-    that holds no GitHub token;
-4.  opens one PR with a `Fixes #N` line for each issue the change fixes.
+1.  It scans the default branch with the Mend CLI.
+2.  It keeps one GitHub issue per vulnerability ID at High or Critical
+    severity, matched to the scan: it opens, reopens and closes these issues.
+3.  It has IBM's `bob` agent make the dependency change for each vulnerability
+    that meets both conditions:
+    *   Mend says it has a fix;
+    *   no open bot PR covers it yet.
+
+    bob works in a job whose GitHub token can only read the repository.
+4.  It opens one PR, with a `Fixes #N` line for each issue the change fixes.
 
 A person reviews and merges the PR. If the next scan still reports a
 vulnerability, vuln-bot reopens its issue.
 
-vuln-bot is built on the pi agent harness, as review-bot is. It is the first
-part of a larger security bot: PSIRT case handling and security advisories will
-later feed the same issue and PR machinery. The first target is
+vuln-bot runs on the pi agent harness, as review-bot does. It is the first part
+of a larger security bot: later, PSIRT case handling and security advisories
+will feed the same issue and PR code. The first target is
 `riptano/cassandra-sidecar` (Gradle, default branch `analytics_fork`). Go
 repositories follow.
 
+### Terms
+
+*   **pi**: the agent harness `@earendil-works/pi-coding-agent`. It runs
+    commands from installable packages (pi packages) in a headless mode.
+    vuln-bot is a pi package with one command, `/vuln-bot`.
+*   **review-bot**: an existing automated PR reviewer built on pi by the same
+    author. vuln-bot copies several of its modules, and copies its launcher
+    and workflow patterns.
+*   **ACP (Agent Client Protocol)**: a JSON-RPC protocol, carried over an
+    agent process's stdin and stdout. A client uses it to start an agent
+    session, send prompts and answer the agent's permission requests.
+*   **bob**: IBM's coding agent (npm package `@ibm/bob`). vuln-bot starts it as
+    a subprocess and talks to it over ACP. **Bob desktop** is the same agent
+    used interactively by a person.
+*   **Plain code**: vuln-bot's own deterministic TypeScript, with no model
+    involved. Plain code does all bookkeeping and every GitHub write.
+*   **PSIRT**: Product Security Incident Response Team cases, a planned
+    future input.
+*   **Decision IDs**:
+    *   **U-n** are decisions made while brainstorming;
+    *   **D-n** are decisions made while drafting;
+    *   **R-n** are decisions made while resolving the Goldfish review.
+
+    All are listed in the Decision Log.
+
 ## The Problem
 
-**Mend findings are fixed by hand, late, and without a record.**
-Mend runs on cassandra-sidecar's pushes and PRs today. Its workflow is marked
-`continue-on-error`, so a red result blocks nothing. Fixes happen in batches
-when someone looks: commit `88e88afa` fixed six vulnerabilities by hand at
-once. There is no standing list of what is open, what has a fix, and what is
-waiting for an upstream release. That commit's message is the only record that
-bcprov had no fix yet.
+**Mend findings are fixed by hand, in batches, and without a record.**
+- Mend runs on cassandra-sidecar's pushes and PRs today. Its workflow is
+  `continue-on-error`, so a red result blocks nothing.
+- Fixes happen in batches when someone reviews the Mend results. Commit
+  `88e88afa` fixed six vulnerabilities by hand at once.
+- There is no standing list of what is open, what has a fix, and what is waiting
+  for an upstream release. That commit's message is the only record that bcprov
+  had no fix yet.
 
-**Dependabot does not cover this.** Dependabot security updates read GitHub's
-advisory database, not Mend. The two lists differ, and compliance is measured
-against Mend. Dependabot's version updates do run weekly in cassandra-sidecar,
-but they bump versions whether or not a vulnerability is involved, and they
-cannot do the harder fixes. In `88e88afa`, `org.ow2.asm` had to be lined up to
-one version across the build-script classpaths of spotbugs, jacoco, shadow and
-smallrye-config. That takes reading the build, not changing one version
-string.
+**Dependabot does not cover this.**
+- Dependabot security updates read GitHub's advisory database, not Mend. The two
+  lists differ, and compliance is measured against Mend.
+- Dependabot's version updates do run weekly in cassandra-sidecar. But they bump
+  versions whether or not a vulnerability is involved, and they cannot make
+  changes that need reading the build.
+- An example of such a change, from `88e88afa`: `org.ow2.asm` had to be lined up
+  to one version across the build-script classpaths of spotbugs, jacoco, shadow
+  and smallrye-config. Those asm vulnerabilities were Medium severity, so this
+  kind of change is in scope only once the threshold is lowered after launch.
+- At launch, the reasons are the first two above: Mend is the compliance list,
+  and the PSIRT work needs the same code.
 
-**Most fixes are mechanical, but finding the right version takes judgment.**
-In the sample Mend report, Mend's suggested fix for jackson-databind lists
-2.18.12, 2.21.8, 2.22.4, 3.1.8 and 3.2.4, some of them under a different Maven
-group. The project is on 2.22.3, so the right answer is 2.22.4. A person picks
-that out in seconds. A rule-based tool needs version parsing and rules for each
-ecosystem. An agent told to choose "the smallest change that removes the
-vulnerability" can read it the way a person does.
+**Most fixes are one-line version changes, but picking the version takes
+judgment.**
+- Four of the six changes in `88e88afa` were edits to one version property.
+- Finding the right version is harder. In the sample Mend report, Mend's
+  suggested fix for jackson-databind lists 2.18.12, 2.21.8, 2.22.4, 3.1.8 and
+  3.2.4, some of them under a different Maven group.
+- The project is on 2.22.3, so the right answer is 2.22.4: the fixed version on
+  the release line the project already uses.
+- A rule-based tool needs version parsing and rules for each ecosystem. An agent
+  told to choose "the smallest change that removes the vulnerability" is
+  expected to read the list the way a person does. G-4 measures whether it does.
 
-**The proposal.** A nightly workflow, owned by the target repository, that
-turns Mend's report into one tracked issue per vulnerability and a reviewed PR
-for each fix. Plain code does the bookkeeping: reading the report, keeping
-issues in step, pushing branches, opening PRs. An agent does only the work that
-needs judgment: choosing the version and changing the build.
+**The proposal.** A nightly workflow, kept in the target repository, does two
+things:
+- it turns Mend's report into one tracked issue per vulnerability;
+- it opens a reviewed PR for each fix.
+
+The work is split:
+- **Plain code:** reads the report, matches issues to the scan, pushes branches,
+  opens PRs.
+- **The agent:** only the work that needs judgment: choosing the version and
+  changing the build.
 
 ## Goals
 
-*   **G-1. Every open High or Critical finding has exactly one issue.** After
-    each nightly run that has a usable scan, the open bot issues match the
-    distinct vulnerability IDs at High or Critical severity in that scan, one
-    issue per ID and no duplicates. A scan is usable when `mend-results.json`
-    exists, parses, and is a non-empty list of project trees.
-*   **G-2. Issues follow the scan.** An issue closes when a usable scan no
-    longer reports its ID, whatever removed it. A closed bot issue whose ID is
-    reported again is reopened, not duplicated.
-*   **G-3. Fixable findings get a PR without human work.** For every ID that
-    Mend lists with an `UPGRADE_VERSION` fix, and that no open bot PR and no
-    recorded failed or declined attempt covers, the same nightly run either
-    opens a PR or records on the issue why it did not.
-*   **G-4. Merged bot PRs remove what they claim to fix.** The share of IDs
-    named in `Fixes #N` lines of merged bot PRs that are gone at the next usable
-    scan is tracked from the run records. The first target is that at least
-    nine in ten are gone.
-*   **G-5. bob never holds a GitHub token.** bob runs in a job that has no
-    GitHub token permissions and no persisted checkout credentials. Every write
-    to GitHub is made by plain code in another job.
-*   **G-6. Every run can be explained afterwards.** Each run uploads a record:
-    the scanned commit, the report digest, the IDs found, the actions planned
-    and taken with reasons, bob's prompt and full ACP transcript, the patch,
-    and how each bob session ended. Each run also writes a job summary table.
-    The bot's own errors turn the run red; findings alone do not.
-*   **G-7. Safe to test in the real repository.** A manual run
-    (`workflow_dispatch`) accepts a mode: `dry-run` changes nothing on GitHub,
-    `issues` changes issues only, and `full` also opens PRs. It can also be
-    limited to given IDs.
-*   **G-8. One core for more inputs and more ecosystems.** Mend is one finding
-    source and Gradle is one ecosystem. Neither name appears in the issue
-    planner or the PR publisher, so Go repositories, and later PSIRT cases and
-    advisories, plug in without changing them.
+*   **G-1. Every open High or Critical finding has exactly one issue.**
+    *   After each nightly run in `issues` or `full` mode with a usable scan,
+        the open bot issues match the distinct vulnerability IDs at or above the
+        severity threshold in that scan.
+    *   There is one issue per ID and no duplicates.
+    *   A scan is usable when `mend-results.json` exists, parses, and is a
+        non-empty list of project trees.
+*   **G-2. Issues follow the scan.**
+    *   In `issues` or `full` mode, an issue closes when a usable scan no
+        longer reports its ID at or above the threshold, whatever removed it.
+    *   A closed bot issue whose ID is reported again is reopened, not
+        duplicated.
+*   **G-3. Every fixable finding gets a PR or a recorded outcome, with no human
+    work.**
+    *   This applies in `full` mode, to every ID that meets all of these:
+        *   Mend lists an `UPGRADE_VERSION` fix for it;
+        *   no open bot PR covers it;
+        *   no earlier attempt blocks it.
+    *   For each such ID, the run either opens a PR or records the outcome on
+        the issue, as the outcome table defines.
+    *   The exception: failures that happen before bob changed anything record
+        nothing, so the ID is tried again the next night.
+*   **G-4. Merged bot PRs remove what they claim to fix.**
+    *   G-4 = 1 − (IDs recorded `not-fixed-after-merge`) ÷ (IDs named in
+        `Fixes #N` lines of merged bot PRs).
+    *   Both counts come from the issue and PR markers. A maintainer reads them
+        by hand, or with a small script; vuln-bot does not compute G-4.
+    *   The first target is 0.9.
+*   **G-5. bob never holds a token that can write to GitHub.**
+    *   bob's job has only `contents: read` (R-1).
+    *   Every write to GitHub is made by plain code: issue writes in the plan
+        stage, pushes and PRs in the publish stage.
+*   **G-6. Every run can be explained afterwards.**
+    *   Each run uploads a record:
+        *   the scanned commit and the report digest;
+        *   the IDs found;
+        *   the actions planned and taken, with reasons;
+        *   bob's prompt and its ACP transcript, with secrets redacted;
+        *   the patch;
+        *   how the bob session ended.
+    *   Each run also writes a job summary table.
+    *   vuln-bot's own errors fail the run; findings alone do not.
+*   **G-7. It can be tested in stages in the target repository.**
+    *   A manual run (`workflow_dispatch`) accepts a mode:
+        *   `dry-run` changes nothing on GitHub;
+        *   `issues` changes issues only;
+        *   `full` also opens PRs.
+    *   A manual run can also be limited to given IDs.
+    *   Scheduled runs do nothing until the repository variable `VULN_BOT_MODE`
+        is set.
+*   **G-8. One core for more inputs and more ecosystems.**
+    *   The planner and the publisher never refer to Mend or Gradle; a test on
+        their imports enforces this.
+    *   Adding Go repositories, and later PSIRT cases and advisories, changes the
+        reader and the prompt, not the planner or the publisher.
 
 ## Non-Goals
 
 *   **Merging or approving PRs.** A person reviews and merges every bot PR.
-*   **Resolving conflicts in bot PRs.** When an open bot PR conflicts with the
-    default branch, a person merges the default branch into it, by hand or with
-    Bob desktop. vuln-bot only lists conflicting bot PRs in its job summary.
-*   **Adding new IDs to an open PR.** New IDs always go to a new PR.
+*   **Resolving conflicts in bot PRs.**
+    *   When an open bot PR conflicts with the default branch, a person merges
+        the default branch into it, by hand or with Bob desktop (U-9).
+    *   vuln-bot only lists conflicting bot PRs in its job summary.
+*   **Adding new IDs to an open PR.** New IDs always go to a new PR (U-9).
 *   **Version updates that fix no vulnerability.** Dependabot is turned off for
-    Gradle in repositories that use vuln-bot and kept for GitHub Actions.
-*   **Changing `.github/`.** The GitHub App has no `workflows` permission, so
-    GitHub refuses such pushes.
-*   **Limiting which files bob may change.** Humans review every PR. The
-    remaining risk is written down under Non-Functional Requirements.
+    Gradle in repositories that use vuln-bot, and kept for GitHub Actions (U-8).
+*   **Changing `.github/`.**
+    *   The GitHub App has no `workflows` permission, so GitHub refuses pushes
+        that change workflows.
+    *   The publish stage refuses any patch under `.github/`.
+*   **Limiting which other files bob may change.** Humans review every PR
+    (U-3). The remaining risk is listed under Risks & Mitigations.
 *   **Branches other than the default branch.** Release and maintenance
-    branches are not scanned.
-*   **Medium and Low severity at launch.** The threshold becomes configurable
-    later.
+    branches are not scanned (U-1).
+*   **Medium and Low severity at launch.**
+    *   The threshold is configurable now, through `VULN_BOT_SEVERITY`.
+    *   The launch default is `high`, which means High and Critical (U-6).
 *   **Fixing vulnerabilities with no released fix.** These are tracked as
     issues only.
-*   **A "won't fix" or ignore state.** Suppression is done in Mend's bypass
-    list, outside vuln-bot. As long as Mend reports an ID, its issue stays
-    open.
-*   **Rules in plain code for choosing versions.** bob chooses from Mend's
-    suggestion and the smallest-change policy.
+*   **A "won't fix" or ignore state.**
+    *   Suppression is done in Mend's bypass list, outside vuln-bot (U-4).
+    *   As long as Mend reports an ID, its issue stays open.
+*   **Rules in plain code for choosing versions.** bob chooses, from Mend's
+    suggestion and the smallest-change policy (U-5).
 *   **Running Mend inside bob's job.** The PR's own Mend run and CI check the
-    change.
+    change (U-10).
 *   **Counting bob's cost.** bob reports none over ACP. Time limits bound it
     instead.
 *   **A database.** State lives in GitHub: issues, PRs, labels and hidden
     markers.
-*   **Reusing a repository's existing Mend workflow.** vuln-bot brings its own.
+*   **Configuring the Mend scan.**
+    *   The scan steps are copied from the repository's existing Mend
+        workflow: the same CLI, environment, scope and secrets.
+    *   Mend's project settings are the repository's concern, not vuln-bot's
+        (R-5).
 
 ## Open Questions
 
-*   **bob and `session/cancel`**: It is unknown whether bob stops on
-    `session/cancel` while a command is running. The design does not depend on
-    it. A stop sends cancel, waits a short grace period, then kills bob's whole
-    process group, and the job timeout is the last stop. Real runs will show
-    which of these ends each session.
-*   **Pinning the Mend CLI**: The current workflow downloads the latest Mend
-    CLI from an unversioned URL, with no checksum. vuln-bot's scan steps do the
-    same for now. If Mend publishes versioned download URLs, the scan should
-    pin a version and check its sha256, so a CLI update cannot change the
-    report format unnoticed.
+None. The unknowns that remain are listed under Risks & Mitigations. Each one
+has a fallback that does not depend on how it resolves.
+
+## Decision Log
+
+| ID | Decision | Source |
+| --- | --- | --- |
+| U-1 | Runs in GitHub Actions against the default branch only. | brief |
+| U-3 | bob may change anything in the checkout, with network access, and never merges. Plain code pushes and opens the PR. There is no path allowlist; humans review every PR. Amended by R-1. | brief |
+| U-4 | Issues follow the latest usable scan. `Fixes #N` closes on merge; the next scan reopens if the ID is still reported. No "won't fix" state. | brief |
+| U-5 | bob picks versions from Mend's suggestion and the smallest-change policy. | brief |
+| U-6 | Launch threshold: High and Critical. | brief |
+| U-8 | Dependabot is off for Gradle and kept for GitHub Actions. | brief |
+| U-9 | New IDs go to a new PR. A person resolves conflicts in bot PRs. | brief |
+| U-10 | The PR's own Mend run and CI check the change. | brief |
+| U-11 | Failed and declined attempts are retried only when Mend's fix text changes or on the retry label. | brief |
+| U-12 | A scan is usable when the report exists, parses and is a non-empty list. | brief |
+| U-14 | vuln-bot brings its own workflow, which runs the Mend scan in the target repository. | brief |
+| U-17 | bob follows the repository's `AGENTS.md` for building and testing. | brief |
+| U-19 | The retry label is `vuln-bot/retry-update`. Amended by R-2. | brief |
+| U-20 | pi is the controller from the first version. | brief |
+| U-21 | Testing happens in the target repository through `workflow_dispatch`. | brief |
+| D-1 | Three jobs: scan-plan, fix, publish. | drafting |
+| D-2 | The Mend scan is plain workflow steps. The plan, fix and publish stages are pi commands. | drafting |
+| D-3 | The workflow file is copied into each repository and calls a vuln-bot action pinned by SHA. | drafting |
+| D-4 | One bob session per run. | drafting |
+| R-1 | bob's job may hold the job's `GITHUB_TOKEN` with `contents: read`, so `actions/checkout` works in a private repository. Only the publish job holds the App's write token. | review |
+| R-2 | The publish stage removes the retry label after recording an attempt, and only if the plan stage saw it. The label stays until an attempt is recorded. | review |
+| R-3 | If the plan stage fails (for example, a GitHub call fails), the run fails. The fix and publish jobs do not run, and the next night tries again. | review |
+| R-4 | Gradle-cache poisoning by bob is not treated as a risk. People with write access already hold the repository's secrets. | review |
+| R-5 | The Mend scan's configuration (URL, scope, bypass list) is the repository's concern. vuln-bot only reads the exported report. | review |
+| R-6 | Timing races between a merge and the nightly scan are accepted. A wrong `not-fixed-after-merge` costs one reopen and one label to retry. | review |
+
+## Risks & Mitigations
+
+| Risk | Impact | Mitigation | Status |
+| --- | --- | --- | --- |
+| A bot PR's CI runs build files that bob wrote, with repository secrets, before anyone reviews them. bob reads text from the network (release notes, advisories), so a prompt injection could produce such a change. | Secrets used by `pull_request` workflows could be read. | A person reviews every PR before merge (U-3). Binary changes are refused, so every change can be read. People with write access already hold these secrets (R-4). | Accepted. Revisit if bot PRs are ever auto-merged, or if repositories with narrower secret access adopt vuln-bot. |
+| bob holds the fix job's `GITHUB_TOKEN` (`contents: read`) and `BOB_API_KEY`. | bob could read the repository, which it already has checked out, or misuse its API key. | `BOB_API_KEY` is dedicated to vuln-bot, with a provider spending limit where offered. Known secret values are redacted from uploaded transcripts and records. | Accepted (R-1). |
+| It is unknown whether bob stops on `session/cancel` while a command runs. | A stopped session could keep running. | The design does not depend on it. A stop sends cancel, waits 30 s, sends SIGTERM to bob's process group, waits 10 s, then sends SIGKILL. `session.json` records which step ended the session. | Mitigated. |
+| The Mend CLI is downloaded unpinned, with no checksum, as the repository's existing workflow does. This departs from the brief's R9. | A CLI update could change the report format. | The reader fails closed: a report that does not parse is unusable and changes nothing. | Accepted (R-5). Pin when Mend offers versioned URLs. |
+| The plan stage's token (`issues: write`) is in the same job as the Mend scan, which runs Gradle and the Mend CLI. | Code run by the scan could write issues in this one repository. | The token can write only issues, only in this repository, and only while the job runs. The App's key is not in this job. | Accepted. |
+| vuln-bot relies on GitHub's issue-to-PR link (`closedByPullRequestsReferences` with closed PRs included) to find an issue's latest bot PR, including merged ones. | If GitHub omitted merged PRs, CUJ 3 would become a plain reopen with no `not-fixed-after-merge` record. | E2E step 4 checks the closed case. Check the merged case on the first merged bot PR. | To verify on the first merged PR. |
+| One bob session per run covers all fixable IDs. | Once the threshold is lowered, one bad change fails CI for the whole PR. | At the launch threshold, the sample report has 2 IDs. | Revisit when the threshold is lowered (Future Improvements). |
 
 ## Critical User Journeys (CUJs)
 
 ### CUJ 1: A new vulnerability with a fix
 
-*   **Given**: The nightly schedule is on, in `full` mode. `analytics_fork`
-    depends on guava 33.4.8-jre. Mend now reports CVE-2026-102554 (high) on it,
-    with suggested fix `com.google.guava:guava:33.7.2`. There is no bot issue
-    or PR for it.
+*   **Given**:
+    *   The nightly schedule is on, with `VULN_BOT_MODE=full`.
+    *   `analytics_fork` depends on guava 33.4.8-jre.
+    *   Mend now reports CVE-2026-102554 (high) on it, with the suggested fix
+        `com.google.guava:guava:33.7.2`.
+    *   There is no bot issue or PR for it.
 *   **When**: The nightly run starts.
-*   **Then**: The run opens the issue
-    `[vuln-bot] CVE-2026-102554 (high) in guava-33.4.8-jre.jar`, listing the
-    affected files and the `build.gradle` files that bring them in. bob changes
-    the guava version and checks that the build still works. Plain code pushes a
-    `vuln-bot/…` branch and opens one PR whose body has a table (ID, severity,
-    library, from, to) and the line `Fixes #<issue>`. The PR's own Mend run and
-    CI start. The job summary shows: CVE-2026-102554, issue opened, PR opened.
+*   **Then**:
+    *   The run opens the issue
+        `[vuln-bot] CVE-2026-102554 (high) in guava-33.4.8-jre.jar`. The issue
+        lists the affected files and the `build.gradle` files that bring them in.
+    *   bob changes the guava version, runs the build and tests that the
+        repository's `AGENTS.md` names, and reports the result.
+    *   Plain code pushes a `vuln-bot/…` branch and opens one PR. The PR body
+        has a table (ID, severity, library, from, to, issue) and the line
+        `Fixes #<issue>`.
+    *   The PR's own Mend run and CI start.
+    *   The job summary shows: CVE-2026-102554, issue opened, PR opened.
 
 ### CUJ 2: A vulnerability with no fix yet
 
-*   **Given**: Mend reports CVE-2026-97873 (raised to high for this example) on
-    `bcprov-jdk18on-1.86.jar` with an empty suggested fix.
-*   **When**: The nightly run starts, on this night and on following nights.
-*   **Then**: The first run opens the issue and marks it as having no fix
-    available. bob is not started. Each later run leaves the issue open and
-    starts no bob session. On the first night Mend's suggestion is non-empty,
-    the run treats the ID as fixable and goes on as in CUJ 1.
+*   **Given**: Mend reports CVE-2026-97873 on `bcprov-jdk18on-1.86.jar`, with an
+    empty suggested fix. For this example, assume it is reported as high.
+*   **When**: The nightly run starts, on this night and on the nights after.
+*   **Then**:
+    *   The first run opens the issue, and its status block says that no fix is
+        available. bob is not started.
+    *   Each later run leaves the issue open and starts no bob session.
+    *   On the first night that Mend's suggestion is not empty, the run treats
+        the ID as fixable and goes on as in CUJ 1.
 
 ### CUJ 3: A merged PR that did not remove the vulnerability
 
-*   **Given**: A bot PR with `Fixes #12` was merged, and GitHub closed issue
-    #12. The change missed a second place where the library version is set, so
-    the vulnerable version still resolves.
+*   **Given**:
+    *   Bot PR #41, with `Fixes #12`, was merged, and GitHub closed issue #12.
+    *   The change missed a second place where the library version is set, so
+        the vulnerable version still resolves.
 *   **When**: The next nightly run scans `analytics_fork`.
-*   **Then**: The run reopens #12 with a comment linking the merged PR and
-    saying the ID is still reported. It records the attempt as not fixed after
-    merge. bob tries again only when Mend's suggested fix text changes or
-    someone adds the `vuln-bot/retry-update` label.
+*   **Then**:
+    *   The run sees that #12 is closed, that its latest linked bot PR #41 is
+        merged, and that the ID is still reported.
+    *   It reopens #12 with a comment that links #41, and records the attempt
+        as `not-fixed-after-merge`.
+    *   bob tries again only when Mend's fix text changes, or when someone adds
+        `vuln-bot/retry-update`.
 
 ### CUJ 4: A bot PR closed without merging
 
-*   **Given**: A reviewer closes a bot PR without merging it. Its issues stay
-    open because Mend still reports them.
-*   **When**: The following nightly runs.
-*   **Then**: Each run records the closed PR as a declined attempt on its
-    issues and does not open the same PR again. A new attempt happens when
-    Mend's suggested fix text for an ID changes, or when someone adds
-    `vuln-bot/retry-update` to an issue. The bot removes the label when it
-    starts that attempt.
+*   **Given**:
+    *   A reviewer closes bot PR #41 without merging it.
+    *   Its issues stay open, because Mend still reports them.
+*   **When**: The next nightly run starts.
+*   **Then**:
+    *   The run sees that #41, the latest linked bot PR, is closed and not
+        merged.
+    *   It records `declined` on each of #41's issues once, and does not open
+        the same PR again.
+    *   A new attempt happens when Mend's fix text for an ID changes, or when
+        someone adds `vuln-bot/retry-update` to the issue.
+    *   The label stays on the issue until an attempt is recorded. Then the
+        publish stage removes it (R-2).
 
 ### CUJ 5: The vulnerability goes away by other means
 
-*   **Given**: Issue #15 is open for an ID. A developer upgrades the library in
-    an unrelated PR, or Mend stops reporting the ID (a false positive removed,
-    or an entry added to Mend's bypass list).
+*   **Given**:
+    *   Issue #15 is open for an ID.
+    *   Then one of these happens:
+        *   a developer upgrades the library in an unrelated PR;
+        *   Mend stops reporting the ID, because a false positive was removed
+            or the ID was added to Mend's bypass list.
 *   **When**: The next nightly run has a usable scan without that ID.
-*   **Then**: The run closes #15 with a comment saying the ID is no longer
-    reported at that commit. If a bot PR for that ID is still open, the job
-    summary lists it so a person can close it.
+*   **Then**:
+    *   The run closes #15 with a comment saying the ID is no longer reported
+        at that commit.
+    *   If a bot PR for that ID is still open, the job summary lists it, so a
+        person can close it.
 
 ### CUJ 6: The scan fails
 
-*   **Given**: The Mend CLI fails to authenticate, or Gradle resolution fails,
-    and `mend-results.json` is missing, does not parse, or is an empty list.
-*   **When**: The nightly run reaches the issue step.
-*   **Then**: The run changes no issue and opens no PR. It fails red with the
-    reason in the job summary. The issues keep their state from the last usable
-    scan.
+*   **Given**: The Mend CLI fails to authenticate, or Gradle resolution fails.
+    As a result, `mend-results.json` is missing, does not parse, or is an empty
+    list.
+*   **When**: The nightly run reaches the plan stage.
+*   **Then**:
+    *   The run changes no issue and opens no PR.
+    *   It fails, with the reason in the job summary.
+    *   The issues keep the state they had after the last usable scan.
 
 ### CUJ 7: Trying it out on the real repository
 
-*   **Given**: vuln-bot's workflow has just been added to cassandra-sidecar, and
-    the nightly schedule is not yet on.
-*   **When**: The maintainer runs the workflow by hand in `dry-run` mode, then
-    in `issues` mode, then in `full` mode limited to one ID.
-*   **Then**: `dry-run` writes the plan to the job summary and run record and
-    changes nothing on GitHub. `issues` opens and closes issues but starts no
-    bob session. `full` with one ID runs bob for that ID only and opens at most
-    one PR. The run record shows how bob's session ended: finished, cancelled,
-    or killed.
+*   **Given**:
+    *   vuln-bot's workflow has just been added to cassandra-sidecar.
+    *   `VULN_BOT_MODE` is not set, so scheduled runs skip.
+*   **When**: The maintainer runs the workflow by hand three times:
+    *   in `dry-run` mode;
+    *   in `issues` mode;
+    *   in `full` mode, limited to one ID.
+*   **Then**:
+    *   `dry-run` writes the plan to the job summary and the run record, and
+        changes nothing on GitHub. It still runs bob, so the patch can be
+        inspected.
+    *   `issues` opens and closes issues, but starts no bob session.
+    *   `full` with one ID runs bob for that ID only, and opens at most one PR.
+        The run record shows how bob's session ended.
+    *   The maintainer then sets `VULN_BOT_MODE=full`, and the nightly runs
+        start.
+
+### CUJ 8: bob cannot fix it, or the patch is refused
+
+*   **Given**: A fixable ID with no open bot PR.
+*   **When**: The nightly run starts, and then one of these happens:
+    *   bob reports `not-fixed`;
+    *   bob's session reaches its time limit;
+    *   the publish checks refuse the patch, for example because it contains a
+        binary change.
+*   **Then**:
+    *   The publish stage records the outcome on the issue: `not-fixed`,
+        `timed-out` or `refused`.
+    *   It also adds a comment with bob's note, or the reason the patch was
+        refused, and a link to the run.
+    *   No PR is opened for that ID.
+    *   The ID is tried again only when Mend's fix text changes, or when someone
+        adds `vuln-bot/retry-update`.
 
 ## Technical Plan (Architecture)
 
 ### Shape of a run
 
-vuln-bot is a workflow file copied into the target repository. It has three
-jobs. The Mend scan is ordinary workflow steps that run the Mend CLI, as
-cassandra-sidecar's current Mend workflow does, and does not use pi. Every
-other stage is a pi command, `/vuln-bot <stage>`, from vuln-bot's pi package.
-Each pi step goes through a composite action in the vuln-bot repository,
-pinned by commit SHA.
+vuln-bot is a workflow file copied into the target repository (D-3). It has
+three jobs (D-1):
+
+*   **The Mend scan.** These are plain workflow steps, copied from the
+    repository's existing Mend workflow, and do not use pi (D-2).
+*   **Every other stage.** These are a pi command, `/vuln-bot <stage>`, from
+    vuln-bot's pi package. Each pi step goes through a composite action in the
+    vuln-bot repository, pinned by commit SHA.
 
 ```text
-                       target repository: .github/workflows/vuln-bot.yml
- schedule (nightly) ─┐
- workflow_dispatch ──┴─► concurrency group "vuln-bot" (one run at a time, never cancelled)
+                        target repository: .github/workflows/vuln-bot.yml
+ schedule (nightly; skipped while VULN_BOT_MODE is unset) ─┐
+ workflow_dispatch (mode, ids) ────────────────────────────┴─► concurrency group "vuln-bot"
 
- ┌──────────────── Job 1: scan-plan ─────────────────────────────────────────┐
- │ secrets: MEND_*         token: App token, created after the scan          │
- │ 1. checkout default branch, record SHA                                    │
- │ 2. Mend CLI: mend dep --export-results mend-results.json (no --update)    │
- │ 3. create App token (issues: write, pull-requests: read)                  │
- │ 4. pi /vuln-bot plan                                                      │
- │      read report ─► findings ─► read bot issues, bot PRs ─► planner       │
- │      ─► write issues (unless dry-run) ─► plan.json                        │
- │ outputs: plan.json, run record, has-fix-work                              │
- └───────────────────────────────┬───────────────────────────────────────────┘
-                                 │ artifact: plan.json
- ┌──────────────── Job 2: fix (only when has-fix-work) ──────────────────────┐
- │ secrets: BOB_API_KEY only   permissions: {}   persist-credentials: false  │
- │ 1. checkout the scanned SHA; toolchain set-up (setup-java / setup-go)     │
- │ 2. pi /vuln-bot fix                                                       │
- │      plan.json ─► prompt ─► ACP session with bob (role "fixer")          │
- │      bob edits files, runs builds and tests, network allowed              │
- │      ─► bob's JSON result ─► plain code: git diff ─► patch               │
- │ outputs: patch, result.json, ACP transcript, run record                   │
- └───────────────────────────────┬───────────────────────────────────────────┘
-                                 │ artifact: patch + result.json (untrusted)
- ┌──────────────── Job 3: publish (only when the fix job produced output) ──┐
- │ token: App token (contents: write, pull-requests: write, issues: write)  │
- │ 1. checkout the scanned SHA (no build, no repository code runs)          │
- │ 2. pi /vuln-bot publish                                                  │
- │      check result and patch ─► git apply ─► commit ─► push branch        │
- │      ─► open PR with "Fixes #N" ─► record attempts on issues             │
- │ outputs: run record, job summary                                         │
- └───────────────────────────────────────────────────────────────────────────┘
+ ┌──────────────── Job 1: scan-plan ──────────────────────────────────────────┐
+ │ token: GITHUB_TOKEN (contents: read, issues: write, pull-requests: read)   │
+ │ secrets: the repository's Mend secrets                                     │
+ │ 1. checkout the run's ref, record SHA                                      │
+ │ 2. Mend CLI, as the repository's Mend workflow runs it, exporting          │
+ │    mend-results.json (no --update)                                         │
+ │ 3. pi /vuln-bot plan                                                       │
+ │      report ─► findings ─► bot issues with their linked PRs ─► planner     │
+ │      ─► write issues (unless dry-run) ─► plan.json                         │
+ │ outputs: sha, mode, ids, has-fix-work; artifacts: plan.json, run record    │
+ └────────────────────────────────┬───────────────────────────────────────────┘
+                                  │ plan.json
+ ┌──────────────── Job 2: fix (only when has-fix-work) ───────────────────────┐
+ │ token: GITHUB_TOKEN (contents: read)   secret: BOB_API_KEY                 │
+ │ 1. checkout the scanned SHA (persist-credentials: false)                   │
+ │ 2. repository-specific build set-up (toolchain, test prerequisites)        │
+ │ 3. pi /vuln-bot fix                                                        │
+ │      plan.json ─► prompt ─► one ACP session with bob                       │
+ │      bob edits files, runs builds and tests, network allowed               │
+ │      ─► session.json + result.json ─► plain code: git diff ─► patch        │
+ │ artifacts: patch, session.json, result.json, transcript, run record        │
+ └────────────────────────────────┬───────────────────────────────────────────┘
+                                  │ fix artifacts (untrusted)
+ ┌──────────────── Job 3: publish (after fix, unless the run was cancelled) ──┐
+ │ token: App token (contents, pull-requests, issues: write), not in dry-run  │
+ │ 1. checkout the scanned SHA (no build, no repository code runs)            │
+ │ 2. pi /vuln-bot publish                                                    │
+ │      map session end to outcomes ─► check result and patch ─► git apply    │
+ │      ─► commit ─► push branch ─► open PR with "Fixes #N"                   │
+ │      ─► record attempts on issues ─► remove retry labels the plan saw      │
+ │ artifacts: run record; job summary                                         │
+ └────────────────────────────────────────────────────────────────────────────┘
 ```
 
 Each job writes its part of the run record and of the job summary.
 
-### Why each job holds what it holds
+### Which job holds what
 
-*   **scan-plan** holds the Mend secrets because the scan needs them. It
-    creates the App token only after the scan steps finish. The Gradle build
-    that Mend runs is default-branch code, which is trusted because it was
-    merged. The scan steps set `GRADLE_OPTS=-Dorg.gradle.daemon=false`, so no
-    Gradle daemon is still running when the token is created. The token's
-    permissions are limited to issues write and PR read, which is what the plan
-    step needs.
-*   **fix** holds only `BOB_API_KEY`. The job has `permissions: {}`, so its
-    `GITHUB_TOKEN` can do nothing, and `persist-credentials: false`, so no
-    token is written to `.git/config`. It saves no cache. bob controls this VM,
-    so everything the job uploads is treated as untrusted by the next job.
-*   **publish** holds the App token with write access. It never builds or runs
-    repository code. It only applies a text patch, commits and calls the
-    GitHub API.
+*   **scan-plan** holds two things:
+    *   the repository's Mend secrets, which the scan needs;
+    *   its own `GITHUB_TOKEN`, with `issues: write` and `pull-requests: read`,
+        which the plan stage needs.
 
-The GitHub App never gets the `workflows` permission, so GitHub refuses any
-push that changes `.github/workflows/`. As a second check, the publish step
-refuses a patch that touches any path under `.github/`.
+    It holds no App key.
+*   **fix** holds `BOB_API_KEY` and its own `GITHUB_TOKEN` with
+    `contents: read`. The token is there so that `actions/checkout` works in a
+    private repository (R-1).
+    *   The checkout uses `persist-credentials: false`, because bob does not
+        need git credentials.
+    *   bob controls this VM, so the next job treats everything this job
+        uploads as untrusted.
+*   **publish** is the only job that holds the GitHub App's write token. The
+    App's identity is needed for one reason: GitHub starts `pull_request`
+    workflows for PRs that the App opens, but not for PRs that the job's own
+    `GITHUB_TOKEN` opens (U-10).
+    *   The job never builds or runs repository code. It only applies a text
+        patch, commits, and calls the GitHub API.
+    *   In `dry-run`, it creates no App token. It uses its own `GITHUB_TOKEN`
+        with read permissions.
 
-### Where pi sits
+The publish job takes `mode`, `ids` and the scanned SHA from scan-plan's job
+outputs, not from `plan.json`. That way the mode cannot be changed by anything
+uploaded after the scan-plan job.
 
-vuln-bot follows review-bot's launcher pattern (review-bot `src/cli/launch.ts`).
-`vuln-bot launch <stage>` starts pi from vuln-bot's own install:
+### Choosing the mode
 
-*   loaded by path (`-ne -e <pi-vuln>`), so nothing else can shadow the
-    command;
-*   `--no-approve`, stdin closed, an empty working directory, and an empty
-    private agent directory for the parent pi;
-*   the result is written to `--out`, and the exit code is set by the command.
+| How the run started | Mode |
+| --- | --- |
+| `workflow_dispatch` | the `mode` input; otherwise `vars.VULN_BOT_MODE`; otherwise `dry-run` |
+| `schedule`, with `VULN_BOT_MODE` set | `vars.VULN_BOT_MODE` |
+| `schedule`, with `VULN_BOT_MODE` unset | the run is skipped (job-level `if:`) |
 
-The command reads the operator's agent directory with `--agent-dir`.
-vuln-bot's action ships a default one:
-
-*   `settings.json`: vuln-bot's own settings and the role mapping
-    `fixer → acp/bob`;
-*   `acp.json`: how to start bob, as in review-bot's bob pilot:
-    `bob acp --accept-license --disable-mcp`.
-
-A repository can pass its own agent directory to change either.
-
-The fix stage asks for the role `fixer`, and the model `acp/bob` routes it to
-the ACP runner. This is review-bot's `createRoutedAgentStep` pattern. Replacing
-bob with another ACP agent, or with a model pi talks to directly, is a
-settings change, not a code change.
-
-pi's `--offline` is used in `plan` and `publish`. In `fix`, pi itself stays
-offline, but bob, as a separate process, has network access.
-
-### Data contracts
-
-All of these are typebox schemas in `src/core/schemas.ts`. Each one carries a
-version field `v`, so a later change can be detected.
-
-**Finding.** This is the internal form every finding source produces, Mend
-being the first.
-
-| Field | Meaning | From Mend |
-| --- | --- | --- |
-| `id` | vulnerability ID | `vulnerabilities[].name` |
-| `source` | `"mend"` | constant |
-| `severity` | `critical`, `high`, `medium`, `low` | `severity` |
-| `score` | number | `score` |
-| `url`, `description`, `published` | for the issue body | `url`, `description`, `publishDate` |
-| `libraries[]` | `{ file, sha1, dependencyFiles[] }`, deduplicated | node `name`, `sha1`, `dependencyFile` (made relative to the repository root) |
-| `fix` | `{ available, text, url }` | `available` is true when `topFix.type` is `UPGRADE_VERSION` and `topFix.fixResolution` is non-empty; `text` is `fixResolution`; `url` is `topFix.url` |
-
-The Mend reader walks every tree and merges all entries with the same `id`
-into one Finding. The sample report has 1,177 entries and 16 distinct IDs.
-
-**Scan result.** This is either `{ usable: true, sha, reportDigest, findings }`
-or `{ usable: false, reason }`. A scan is usable when the file exists, parses,
-and its top level is a non-empty list.
-
-**Issue marker.** This is a hidden comment in the issue body:
+A manual run on a branch other than the default branch is always `dry-run`. The
+workflow passes `on-default-branch`:
 
 ```text
-<!-- vuln-bot:issue {"v":1,"id":"CVE-2026-102554","source":"mend",
-     "lastAttempt":{"outcome":"declined","fixText":"…","pr":41,"run":"…"}} -->
+github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch
 ```
 
-The body has a bot-owned block between `<!-- vuln-bot:status -->` and
-`<!-- /vuln-bot:status -->`, rewritten on every run. It holds:
-
-*   severity and score;
-*   the affected libraries and the `build.gradle` (or `go.mod`) files that
-    bring them in;
-*   Mend's fix text and link;
-*   when the ID was first and last seen;
-*   the bot status: no fix yet, PR #N open, last attempt failed and why, or
-    waiting for a retry.
-
-Text outside the block is left alone, so people can write in the issue.
-Comments are written only when the state changes: opened, reopened, closed,
-PR opened, attempt failed. Each comment links the run.
-
-**PR marker.** This is a hidden comment in the PR body:
-
-```text
-<!-- vuln-bot:pr {"v":1,"ids":["CVE-…","CVE-…"],"scanSha":"…","run":"…"} -->
-```
-
-The branch is `vuln-bot/<first 12 hex characters of sha256 of the sorted IDs>`.
-
-**plan.json.** This is what scan-plan hands to fix and publish:
-`{ v, run, mode, scanSha, reportDigest, ecosystem, fix: { ids[], findings[] } }`.
-
-**result.json.** This is what bob returns as the JSON block in its last
-message, parsed by plain code in the fix job:
-`{ v, results: [{ id, status: "fixed" | "not-fixed", from, to, files[], note }] }`.
-`note` is bob's reason in one or two sentences.
-
-### Finding issues and PRs on GitHub
-
-The bot finds its issues by the `vuln-bot` label, using the REST list endpoint
-with state `all`, and reads the marker in each body. It does not use GitHub
-search, which lags and would create duplicates.
-
-If someone deleted the marker from an issue that still has the `vuln-bot`
-label, the bot matches the issue by its title prefix `[vuln-bot] <ID> ` and
-writes the marker back. An issue without the label is never touched. Bot PRs are
-found the same way: label `vuln-bot`, the branch prefix `vuln-bot/`, and the
-PR marker. Both open and closed PRs are read.
-
-### The planner
-
-`plan(scan, issues, prs, config) → actions[]` is a pure function in
-`src/core/planner.ts`. Every action carries a reason that goes into the run
-record and the job summary. `config` holds the severity threshold, the mode,
-and an optional list of IDs to limit the run to.
-
-Only findings at or above the threshold count. Rules for each ID, in order:
-
-| State | Action |
-| --- | --- |
-| Scan not usable | No actions at all; the run fails. |
-| ID in scan, no bot issue | Open the issue. |
-| ID in scan, bot issue closed | Reopen it. If the closing came from a merged bot PR that named this ID, record attempt `not-fixed-after-merge` with that PR. |
-| ID in scan, bot issue open | Rewrite the status block. |
-| ID not in scan, bot issue open | Close it with "no longer reported at `<sha>`". If an open bot PR still names the ID, list that PR in the summary. |
-| Bot PR closed without merge, attempt not yet recorded | Record attempt `declined` on each of its IDs. |
-| Open bot PR conflicts with the default branch | List it in the summary. No action. |
-
-An ID becomes **fix work** when all of these hold:
-
-1.  it is in the scan and `fix.available` is true;
-2.  no open bot PR names it;
-3.  one of these is true:
-    *   it has no recorded attempt;
-    *   the recorded attempt's `fixText` differs from the current fix text;
-    *   the issue has the label `vuln-bot/retry-update`.
-
-The retry label is removed by the publish job, after the attempt is recorded.
-An earlier job cannot do it: the fix job has no token.
-
-**Attempt outcomes:**
-
-| Outcome | Meaning |
-| --- | --- |
-| `pr-opened` | A PR names the ID. |
-| `not-fixed` | bob reported it could not fix it. |
-| `timed-out` | The session hit its time limit. |
-| `refused` | The publish checks refused the patch. |
-| `declined` | The bot PR was closed without merging. |
-| `not-fixed-after-merge` | The PR merged, but the ID is still reported. |
-
-A failure before bob changed anything (bob did not start, or the API failed at
-the start) is not recorded as an attempt, so the ID is tried again the next
-night.
-
-**Modes:**
+A scheduled run always checks out the default branch. Issues track the default
+branch only, so a scan of another branch must never open, reopen or close them.
 
 | Mode | What happens |
 | --- | --- |
-| `dry-run` | Computes and prints the plan and writes nothing to GitHub. The fix job still runs bob, so the patch can be inspected. Publish validates the patch but does not push. |
-| `issues` | Writes issues and starts no fix job. |
-| `full` | Does everything. The nightly schedule uses `full` once it is turned on. |
+| `dry-run` | Computes and prints the plan, and writes nothing to GitHub. The fix job still runs bob, so the patch can be inspected. The publish stage checks the patch but does not push. |
+| `issues` | Writes issues. Starts no fix job. |
+| `full` | Writes issues, runs the fix job, opens PRs, and records attempts. |
+
+The optional `ids` input limits the run to the given IDs. Issues for other IDs
+are left alone: not updated, not closed.
+
+### Where pi sits
+
+Five things run when a stage runs:
+
+1.  **The action step** runs `node <action>/src/cli/main.ts launch <stage> …`
+    from `${{ github.workspace }}`.
+2.  **The launcher (`vuln-bot launch`)** turns every path option into an
+    absolute path. It then starts pi, as a child process, from vuln-bot's own
+    `node_modules`.
+3.  **pi** runs headless, in print mode. It loads exactly one package, vuln-bot's
+    `pi-vuln`, by path. It reads no user or runner configuration: it uses an
+    empty private agent directory, no context files, no skills, no prompt
+    templates, no themes and no session file. Without loading by path, a
+    package already installed on the machine could register a `/vuln-bot`
+    command of its own and be run in its place.
+4.  **The `/vuln-bot` command** inside pi runs the stage's plain code.
+5.  **bob**, in the fix stage only, is a separate process. The stage starts it
+    and talks to it over ACP.
+
+pi's `--offline` flag and `PI_OFFLINE=1` stop pi itself from using the network:
+no package installs, no update or catalog checks. They do not limit the stage's
+own calls to the GitHub API, or bob's network access.
+
+The stage's configuration comes from two places:
+
+*   **The action's agent directory** (`agent/` in the vuln-bot repository) is
+    the default.
+*   **An optional repository agent directory**, named by `VULN_BOT_AGENT_DIR`,
+    is merged over it:
+    *   `settings.json` keys under `vulnBot` are merged key by key;
+    *   `acp.json` agents are merged by name.
+
+`vulnBot.fixer` names the agent in `acp.json` that the fix stage starts. The
+default is `bob`. Changing to another ACP agent is a settings change. v1
+supports ACP agents only.
+
+### Data contracts
+
+The typebox schemas live in `src/core/schemas.ts`. Only the markers stored on
+GitHub carry a version field (`v`). The files handed between jobs are written
+and read by the same vuln-bot commit within one run, so they need none.
+
+**Finding.** The internal form of one vulnerability:
+
+| Field | Meaning | From the Mend report |
+| --- | --- | --- |
+| `id` | vulnerability ID, in upper case | `vulnerabilities[].name` |
+| `severity` | `critical`, `high`, `medium` or `low` | the highest `vulnerabilities[].severity` across all nodes for the ID (lower case in the report) |
+| `score` | number | the highest `score` |
+| `url`, `description`, `published` | for the issue body | `url`, `description`, `publishDate` |
+| `libraries[]` | `{ file, sha1, dependencyFiles[] }`, deduplicated by `file` and `sha1` | node `name` (a file name with a version, for example `guava-33.4.8-jre.jar`), `sha1`, and `dependencyFile` made relative to the checkout |
+| `fix` | `{ available, text, url }` | see below |
+
+How `fix` is built:
+
+*   **`available`** is true when any node for the ID has `topFix.type` equal to
+    `UPGRADE_VERSION` and a non-empty `topFix.fixResolution`.
+*   **`text`** is the comma-separated tokens of every such
+    `topFix.fixResolution`, trimmed, deduplicated, sorted and joined with
+    `", "`. Sorting makes the text the same however Mend orders the versions.
+*   **`url`** is the first `topFix.url` in that sorted order.
+
+`fixResolutionText` is not used.
+
+**Scan result.** Either `{ usable: true, sha, reportDigest, findings }` or
+`{ usable: false, reason }`.
+
+**Issue marker.** The last line of the issue body:
+
+```text
+<!-- vuln-bot:issue {"v":1,"id":"CVE-2026-102554","lastAttempt":{"outcome":"declined","fixText":"…","pr":41,"run":"…"}} -->
+```
+
+*   **Encoding.** The JSON is encoded with `<`, `>` and `-` written as
+    `<`, `>` and `-`, so text from Mend cannot end the comment
+    early.
+*   **Length.** The line is at most 4 KB.
+*   **Reading.** A marker is read only from the body's last line. A body with
+    more than one `vuln-bot:` marker line is treated as having no marker.
+*   **Fallback.** If an issue with the `vuln-bot` label has no readable marker,
+    the bot matches it by its title prefix, `[vuln-bot] <ID> `, and writes the
+    marker back.
+
+These parsing rules are copied from review-bot's `src/core/marker.ts`.
+
+**Status block.** The issue body has a block that the bot owns, between
+`<!-- vuln-bot:status -->` and `<!-- /vuln-bot:status -->`. It holds:
+
+*   severity and score;
+*   the affected libraries and the `build.gradle` files that bring them in;
+*   Mend's fix text and link;
+*   the bot status: no fix yet, PR #N open, last attempt and why, or waiting
+    for a retry.
+
+How it is written:
+
+*   **First seen** is the issue's `created_at`. "Last seen" is not stored, so
+    an unchanged finding leaves the body unchanged.
+*   **Unchanged body.** The bot skips the update when the rendered body equals
+    the current one.
+*   **Text outside the block** is never changed.
+*   **Comments** are written only when the state changes: opened, reopened,
+    closed, PR opened, attempt failed. Each comment links the run.
+
+**Issue title.** `[vuln-bot] <ID> (<severity>) in <first library file>`, with
+` and <n> more` appended when there are several libraries. The title is
+rewritten when the severity or the library list changes. The `[vuln-bot] <ID> `
+prefix never changes.
+
+**PR marker.** The last line of the PR body, with the same encoding and reading
+rules:
+
+```text
+<!-- vuln-bot:pr {"v":1,"ids":["CVE-…"],"scanSha":"…","run":"…"} -->
+```
+
+**Branch name.** `vuln-bot/<h>-<run_id>`. `<h>` is the first 12 hex
+characters of the sha256 of the fixed IDs, sorted and joined with `\n`.
+`<run_id>` is `GITHUB_RUN_ID`. A re-run of the same workflow run keeps the same
+`GITHUB_RUN_ID`, so it can finish a branch that the earlier attempt left. A new
+night always gets a new branch, so it never overwrites the branch of a closed
+PR.
+
+**plan.json** (written by plan, read by fix and publish):
+
+```text
+{ run, mode, scanSha, fix: { ids[], findings[] }, issueNumbers: { <id>: n }, retryLabelSeen: [ids] }
+```
+
+**session.json** (written by plain code in the fix stage, not by bob):
+
+```text
+{ started, treeChanged, endedBy: "finished"|"cancelled"|"terminated"|"killed"|"error",
+  errorKind?: "config"|"provider"|"agent", stopReason?, wallMs, toolCalls }
+```
+
+**result.json** (bob's final JSON block, parsed by plain code in the fix
+stage):
+
+```text
+{ results: [{ id, status: "fixed"|"not-fixed", from, to, files[], note }] }
+```
+
+`note` is bob's reason, in one or two sentences.
+
+### Reading issues and their PRs from GitHub
+
+The plan stage reads the bot's issues with one paged GraphQL query:
+
+*   **The issues.** `repository.issues(labels: ["vuln-bot"], states: [OPEN, CLOSED])`.
+    GraphQL issue lists do not contain PRs.
+*   **For each issue:** number, state, title, body, labels and `createdAt`.
+*   **Each issue's linked PRs.**
+    `closedByPullRequestsReferences(includeClosedPrs: true)`. These are the PRs
+    that close the issue through `Fixes #N`, with number, state, merged flag,
+    head branch name, `mergeable` and body.
+
+Only linked PRs whose head branch starts with `vuln-bot/` count as bot PRs.
+The issue's **latest bot PR** is the one with the highest number. Labels on
+PRs are cosmetic: the bot never looks PRs up by label.
+
+The bot does not use GitHub search, which lags behind writes and would let the
+bot create duplicate issues.
+
+### The planner
+
+`plan(scan, issues, config) → { actions[], fix }` is a pure function in
+`src/core/planner.ts`.
+*   `config` holds the severity threshold, the mode and the optional ID list.
+*   Every action carries a reason. The reasons go into the run record and the
+    job summary.
+*   Only findings at or above the threshold count. Below, "latest PR" means
+    the issue's latest bot PR.
+
+**Rules for each ID:**
+
+| State | Action |
+| --- | --- |
+| Scan not usable | No actions. The run fails. |
+| In scan, no bot issue | Open the issue. |
+| In scan, issue closed, latest PR merged | Reopen with a comment linking the PR. Record `not-fixed-after-merge` for that PR, unless it is already recorded. |
+| In scan, issue closed, any other case | Reopen. |
+| In scan, issue open | Rewrite the status block and the title if they changed. |
+| Not in scan, issue open | Close with "no longer reported at `<sha>`". If the latest PR is open, list it in the summary as obsolete. |
+| In scan below the threshold, issue open | Close with "severity is now `<severity>`, below the threshold". |
+| Latest PR closed without merge, and `lastAttempt` is `pr-opened` for that PR | Record `declined` for that PR. |
+| Latest PR open, `mergeable` = `CONFLICTING` | List it in the summary as conflicting. |
+| Latest PR open, `mergeable` = `UNKNOWN` | List its merge state as unknown. |
+
+**Fix work.** An ID becomes fix work when all of these hold:
+
+1.  it is in the scan, and `fix.available` is true;
+2.  its issue exists, and its latest PR is not open;
+3.  one of these is true:
+    *   it has no recorded attempt;
+    *   the recorded `fixText` differs from the current `fix.text`;
+    *   the issue has the label `vuln-bot/retry-update`.
+
+Records are only ever made about the latest PR, so a newer attempt is never
+overwritten by an older one.
+
+**The retry label (R-2).**
+*   The plan stage lists the IDs whose issue had the label in
+    `plan.json.retryLabelSeen`.
+*   After recording an attempt, the publish stage removes the label from those
+    issues only.
+*   If no attempt is recorded, the label stays. This happens when publish does
+    not run, or when the failure records nothing.
+
+**When the plan stage fails (R-3).** If any GitHub write fails after the
+client's retries, the plan stage records the failure and continues with the
+other actions. It then exits 1, so the fix and publish jobs do not run. The
+next night starts again from GitHub's state.
+
+**How the fix stage's ending maps to an outcome.** The publish stage decides
+the outcome for each requested ID from `session.json` first, and only then
+checks `result.json`:
+
+| How the fix stage ended | Outcome recorded for each requested ID |
+| --- | --- |
+| No fix artifact at all (for example, the job timeout killed the fix job) | `timed-out` |
+| `started` is false, or `endedBy` is `error` with `errorKind` `config` | none: the ID is tried again the next night |
+| `endedBy` is `error` (`provider` or `agent`), and `treeChanged` is false | none: the ID is tried again the next night |
+| `endedBy` is `cancelled`, `terminated` or `killed`, or `error` with a changed tree | `timed-out` |
+| `finished`, but no valid result after the one correction round | `not-fixed`, with the reason "no result" |
+| `finished`, with a valid result | each ID's `status`; a requested ID with no entry gets `not-fixed` ("no status") |
+| A valid result whose patch fails the publish checks | `refused`, with the check that failed |
+| IDs with `status: "fixed"` whose patch passes and whose PR is opened | `pr-opened` |
+
+The full set of attempt outcomes: `pr-opened`, `not-fixed`, `timed-out`,
+`refused`, `declined` and `not-fixed-after-merge`. All of them except
+`pr-opened` block further attempts until Mend's fix text changes or the retry
+label is added (U-11).
 
 ### The fix stage
 
-**One bob session per run** covers every fix-work ID. The prompt has these
-parts, in order:
+**One bob session per run** covers every fix-work ID (D-4). The prompt has
+these parts, in order:
 
-1.  **The task.** For each ID: ID, severity, affected libraries with versions,
-    the `build.gradle` or `go.mod` files that bring them in, Mend's fix text,
-    and Mend's link.
+1.  **The task.** For each ID:
+    *   ID and severity;
+    *   the affected libraries with their versions;
+    *   the `build.gradle` files that bring them in;
+    *   Mend's fix text and link.
+
+    The text that comes from Mend is placed in fenced blocks marked as data.
 2.  **The policy.** Choose the smallest change that removes the vulnerability:
-    the newest patch release on the current line that contains the fix, else
-    the newest minor, else a major. Mend's fix text lists the fixed versions;
-    it may mix release lines and package groups, so pick from the line the
-    project already uses.
+    *   the newest patch release on the current line that contains the fix;
+    *   if there is none, the newest minor release;
+    *   if there is none, a major release.
+
+    Mend's fix text lists fixed versions and may mix release lines and package
+    groups, so pick from the line the project already uses.
 3.  **How to work.**
     *   Find and update every place the library's version is set, including
         constraints, `resolutionStrategy` blocks, build-script classpaths and
         properties.
-    *   Keep the repository's existing comment style for CVE pins.
-    *   Follow the repository's `AGENTS.md` for building and testing.
+    *   Keep the repository's existing comment style for vulnerability pins.
+    *   Follow the repository's `AGENTS.md` for building and testing (U-17).
     *   Do not edit tests to make them pass.
     *   Do not change anything under `.github/`.
     *   Do not commit.
-4.  **The ecosystem paragraph.** This comes from `src/ecosystems/<name>.ts`.
-    *   **Gradle:** versions may live in `gradle.properties`, `build.gradle`
-        constraints, `buildscript` blocks and version catalogs.
-    *   **Go:** use `go get <module>@<version>`, then `go mod tidy`; a major
-        version changes the import path.
-5.  **The output format.** One JSON block matching `result.json`, with one
-    entry per requested ID.
+4.  **The Gradle paragraph** (`src/ecosystems/gradle.ts`): versions may be set
+    in any of these places:
+    *   `gradle.properties`;
+    *   `build.gradle` constraints and `resolutionStrategy`;
+    *   `buildscript` blocks;
+    *   version catalogs.
+5.  **The output format.** One fenced `json` block matching `result.json`,
+    with one entry for each requested ID.
 
-The ecosystem is detected from the repository root: `settings.gradle` or
-`build.gradle` means Gradle, and `go.mod` means Go. A repository with both runs
-both paragraphs.
+v1 supports Gradle only. A repository is Gradle when its root has
+`settings.gradle`, `settings.gradle.kts`, `build.gradle` or `build.gradle.kts`.
+The fix stage refuses to start bob otherwise, and records the error as `config`.
 
-**The ACP runner** (`src/agent/acp/fix-step.ts`) is new code. It reuses
-review-bot's `connection.ts`, copied with a provenance note. It works like
-this:
+**The ACP runner** (`src/agent/acp/fix-step.ts`) is new code:
 
-*   It starts bob with `detached: true`, so bob leads its own process group.
-*   bob's environment is built from an allowlist: `PATH`, `HOME`, `LANG`,
-    `JAVA_HOME`, `GOPATH`, `GOROOT`, `GRADLE_OPTS`, `BOB_API_KEY`. It also
-    sets `GRADLE_OPTS=-Dorg.gradle.daemon=false`.
-*   `clientCapabilities` offers no `fs` and no `terminal`. bob uses its own
-    tools.
-*   Every `session/request_permission` is answered with the allow option. Each
+*   **Reused code.** It reuses review-bot's `connection.ts`, copied with a
+    provenance note. Its process-group handling is copied from review-bot's
+    `src/setup/installer.ts`.
+*   **Starting bob.**
+    *   bob starts with `detached: true`, so it leads its own process group.
+    *   bob inherits the fix step's environment. `GRADLE_OPTS` gets
+        `-Dorg.gradle.daemon=false` appended.
+*   **The ACP session.**
+    *   `initialize` sends `clientInfo` and
+        `clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }`,
+        so bob uses its own tools.
+    *   `session/new` sends the checkout as `cwd` and `mcpServers: []`.
+    *   `session/set_model` is sent only if the agent configuration names a
+        model.
+*   **Permission requests.** Every `session/request_permission` is answered
+    with the first option of kind `allow_once`, otherwise `allow_always`. Each
     request is logged with its tool kind and title.
-*   **Limits:**
-    *   session wall clock: default 45 minutes;
-    *   idle: default 20 minutes without any ACP message, which is longer than
-        a full Gradle build;
-    *   correction rounds when the JSON block is missing or invalid: one.
-*   **Stopping**, in this order:
+*   **Limits.**
+    *   The session limit is the smaller of 45 minutes and the time left before
+        the job's deadline.
+    *   The deadline is the job's start time plus `timeout-minutes` minus 3
+        minutes, passed in as `--deadline`.
+    *   The idle limit is 20 minutes without any ACP message.
+    *   There is one correction round when the result block is missing or
+        invalid. A `validate` callback that `fix.ts` passes in decides whether
+        it is.
+*   **Stopping.** Stopping happens on any limit, and on an abort from pi's
+    `session_shutdown`, in this order:
     1.  send `session/cancel`;
     2.  wait 30 seconds;
     3.  send SIGTERM to the process group;
     4.  wait 10 seconds;
     5.  send SIGKILL to the process group.
+*   **Cleanup.** When the session ends, however it ended, the runner sends
+    SIGKILL to the process group, then waits 2 seconds for processes that
+    still hold its pipes. This stops Gradle JVMs from outliving the session.
 
-    The record says which step ended the session. The fix job's
-    `timeout-minutes` (default 60) is the last stop.
+**After the session,** plain code in the fix stage does four things:
 
-**After the session,** plain code in the fix job produces the patch:
+1.  It writes `session.json`.
+2.  It stages everything (`git add -A`, which skips files covered by
+    `.gitignore`).
+3.  It writes `git diff --cached <scanSha>`, without `--binary`. A binary
+    change then appears as a line that `git apply` refuses, so the publish
+    checks refuse the patch.
+4.  It redacts known secret values from the ACP transcript and the record:
+    the values of `BOB_API_KEY`, of any variable whose name contains `TOKEN`,
+    and of `ACTIONS_*` variables.
 
-1.  stage everything, so new files are included (`git add -A`);
-2.  write `git diff --cached --binary <scanSha>`.
-
-Files that `.gitignore` covers, such as build output, are not included.
-`result.json`, the patch and the full ACP transcript are uploaded.
+Everything vuln-bot puts on disk goes under `${{ runner.temp }}`, never in the
+checkout: `plan.json`, the fix directory and the records. A repository's own
+set-up steps must also keep their files out of the checkout, or covered by
+`.gitignore`. Otherwise those files end up in the patch.
 
 ### The publish stage
 
-The publish job treats the patch and `result.json` as untrusted input. It
-checks, in this order:
+The publish stage first maps the fix stage's ending to outcomes, using the
+table above. For the IDs that are left, it checks, in this order:
 
 1.  `result.json` matches its schema.
 2.  The IDs reported `fixed` are a subset of the requested IDs.
 3.  If any ID is `fixed`, the patch is not empty.
-4.  The patch is under 1 MB and touches nothing under `.github/`.
-5.  `git apply --check` succeeds on a fresh checkout of `scanSha`.
+4.  The patch is under 1 MB.
+5.  It has no gitlink (mode 160000) entries.
+6.  It touches nothing under `.github/`. Paths are read with
+    `git apply --numstat -z`, which covers both sides of a rename.
+7.  `git apply --check` succeeds on a fresh checkout of `scanSha`.
 
-If a check fails, every requested ID gets attempt `refused` with the reason.
-Otherwise the job:
+If a check fails, every requested ID gets `refused`, with the check that
+failed. Otherwise, in `full` mode, the stage:
 
-1.  Commits with the subject `<commit prefix> Fix <ID>, <ID>`, with the App
-    as the author. The prefix comes from `vulnBot.commitPrefix` in the agent
-    directory's `settings.json` (default `chore(deps):`). A repository whose
-    convention starts subjects with a ticket key sets its own prefix.
-2.  Pushes `vuln-bot/<hash>`. If that branch already exists with an open PR
-    for the same IDs, it adopts the PR and pushes nothing. If the branch exists
-    without a PR, for example after a crash, it replaces the branch.
-3.  Opens the PR against the default branch, with:
-    *   a table: ID, severity, library, from, to, issue;
-    *   bob's note for each ID;
-    *   one `Fixes #N` line per `fixed` ID;
-    *   the PR marker;
-    *   labels `vuln-bot`, `dependencies`, `security`;
-    *   no reviewer set, so CODEOWNERS applies.
-4.  Records the attempt on every requested ID's issue: `pr-opened` with the PR
-    number, or `not-fixed` / `timed-out` with bob's note. It then removes the
-    retry label where present.
+1.  **Re-reads** the issues and their linked PRs. If an open bot PR already
+    names the same fixed IDs, it adopts that PR and stops.
+2.  **Commits** the patch with the subject `<commitPrefix> Fix <ID>, <ID>`:
+    *   `commitPrefix` comes from `vulnBot.commitPrefix`, default
+        `chore(deps):`;
+    *   author and committer are `<app-slug>[bot]` with the e-mail
+        `<user-id>+<app-slug>[bot]@users.noreply.github.com`;
+    *   the slug is an output of `create-github-app-token`, and the user ID
+        comes from `GET /users/<app-slug>[bot]`;
+    *   git runs with `-c commit.gpgsign=false -c core.hooksPath=/dev/null`.
+3.  **Pushes** `vuln-bot/<h>-<run_id>` over HTTPS, using the checkout's stored
+    App token. If the branch already exists without an open PR, which happens
+    when an earlier attempt of the same run crashed, the push is a force push.
+    If the push is rejected, for example because the branch requires signed
+    commits, every requested ID gets `refused` with the reason.
+4.  **Opens the PR** against the default branch. The PR body has:
+    *   a table of ID, severity, library, from, to and issue, where every cell
+        goes through `tableCell()`;
+    *   bob's note for each ID, made inert. Inert means that mentions, HTML and
+        links do not render or notify anyone, and that `#<digits>` gets a
+        zero-width space after the `#`, so bob's text cannot close or
+        reference issues;
+    *   one `Fixes #N` line for each `fixed` ID, taking the issue numbers from
+        `plan.json`;
+    *   the PR marker as the last line.
+
+    Then it adds the labels `vuln-bot`, `dependencies` and `security`, and
+    requests the reviewers in `vulnBot.reviewers`, if any. With none set, no
+    reviewer is requested.
+5.  **Records the attempt** on every requested ID's issue, after re-reading the
+    issue body just before writing it:
+    *   `pr-opened` with the PR number;
+    *   or `not-fixed` or `timed-out`, with bob's note.
+6.  **Removes** `vuln-bot/retry-update` from the issues in `retryLabelSeen`.
+
+In `dry-run`, the stage runs the checks and renders the PR body into the job
+summary. It writes nothing to GitHub, not even the outcomes.
 
 ### Run record and summary
 
-Each job writes `runs/<run-id>/<job>.json` and uploads it, together with the
-transcript and patch. The record holds:
+Each job writes `runs/<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>/<job>.json` under
+`runner.temp` and uploads it. The fix job also uploads the patch,
+`session.json`, `result.json` and the redacted transcript. The record holds:
 
 *   the vuln-bot, pi and bob versions;
-*   the scanned SHA and the report's sha256;
+*   the scanned SHA, the report's sha256 and the number of project trees;
 *   the findings, the plan and its reasons, and the actions taken with their
     results;
-*   the permission log;
-*   how the session ended;
-*   wall time.
+*   bob's prompt and the permission log;
+*   `session.json`, which includes the wall time and the number of tool calls.
 
-The job summary is a table: ID, severity, issue, action, outcome, reason. The
-bot's own errors fail the job; findings do not.
+Fix artifacts are kept for 7 days. Records are kept for 30 days.
+
+The job summary is a table with the columns ID, severity, issue, action,
+outcome and reason. It also lists conflicting and obsolete bot PRs.
 
 ### Ecosystems and finding sources
 
-The planner, the publisher and the issue and PR formats know neither Mend nor
-Gradle:
+G-8 is enforced by `src/imports.test.ts`:
 
-*   A finding source is a module in `src/sources/` that turns an input file
-    into a Scan result. `mend.ts` is the first.
-*   An ecosystem is a module in `src/ecosystems/` that gives:
-    *   a detection rule;
-    *   a prompt paragraph;
-    *   the file names shown in the issue (`build.gradle`, `go.mod`).
+*   `src/core/planner.ts` and `src/stages/publish.ts` import nothing from
+    `src/sources/` or `src/ecosystems/`;
+*   `src/core/` imports nothing from pi, GitHub or Node's process APIs.
 
-The toolchain set-up for the fix job is in the target repository's copy of the
-workflow, so each repository sets up what its build needs.
+v1 has one source (`src/sources/mend.ts`) and one ecosystem
+(`src/ecosystems/gradle.ts`). To add Go, add a `go.ts` with its detection rule
+and prompt paragraph. To add a new input (PSIRT, advisories), add a reader that
+returns a Scan result. Neither change touches the planner or the publisher.
 
 ## Alternatives Considered
 
-### Alternative A: Mend's own remediation products, or Renovate hosted by Mend
+### Approach
 
-*   **Pros**: Could open issues and PRs for simple version changes with no code
-    of our own.
-*   **Cons**: No known licence. Unknown whether they can do transitive or
-    build-script alignment like the asm case in `88e88afa`. No path to the
-    planned PSIRT and advisory work.
+#### Alternative A: Mend's own remediation products, or Renovate hosted by Mend
+
+*   **Pros**: They could open issues and PRs for simple version changes, with
+    no code of our own.
+*   **Cons**:
+    *   Whether the company has a licence is unknown.
+    *   They offer no path to the planned PSIRT and advisory work.
 *   **Reason for Rejection**: vuln-bot is the base of a larger security bot.
-    PSIRT cases and advisories will feed the same issue and PR machinery, and
-    no Mend product covers that.
+    PSIRT cases and advisories will feed the same issue and PR code, and no
+    Mend product covers that.
 
-### Alternative B: Dependabot or Renovate security updates
+#### Alternative B: Dependabot or Renovate security updates
 
-*   **Pros**: Mature, no code to maintain. Dependabot is already configured in
+*   **Pros**: Existing, maintained tools. Dependabot is already configured in
     cassandra-sidecar.
 *   **Cons**: Both read GitHub's advisory database or OSV, not Mend, so their
-    list of vulnerabilities differs from the compliance list. Neither can do
-    the forced transitive or build-script alignments.
+    list of vulnerabilities differs from the compliance list.
 *   **Reason for Rejection**: Compliance is measured against Mend. Dependabot
-    stays for GitHub Actions updates only.
+    stays for GitHub Actions updates only (U-8).
 
-### Alternative C: Plain code chooses the versions, and the agent is used only for hard cases
+#### Alternative C: Plain code chooses the versions, and the agent handles only hard cases
 
-*   **Pros**: Predictable, cheaper. Four of the six changes in `88e88afa` were
-    one-property edits.
+*   **Pros**: Deterministic, with no model cost for one-property edits. Four of
+    the six changes in `88e88afa` were one-property edits.
 *   **Cons**: Mend's fix text mixes release lines and Maven groups (jackson
     2.18.12 through 3.2.4 in one string). Turning it into the right version
     needs version parsing, registry lookups and build-file editing for every
     ecosystem.
-*   **Reason for Rejection**: Picking the version from that text is judgment
-    the agent does well, and the user prefers no version rules in plain code.
+*   **Reason for Rejection**: Picking the version from that text is the judgment
+    task the agent is used for (U-5). G-4 tracks how often its choices work.
 
-### Alternative D: A list of file paths bob is allowed to change
+#### Alternative D: A list of file paths bob is allowed to change
 
-*   **Pros**: Limits what build code a bot PR can introduce before a person
+*   **Pros**: It limits what build code a bot PR can introduce before a person
     reviews it.
-*   **Cons**: The list has to name nearly the whole build of every repository
-    and is wrong for any repository with an unusual layout. Every PR is
-    reviewed by a person anyway.
-*   **Reason for Rejection**: Too much configuration for the risk it removes.
-    The remaining risk is written down under Non-Functional Requirements.
-    Only `.github/` is refused.
+*   **Cons**: The list has to name nearly the whole build of every repository,
+    and it is wrong for any repository with an unusual layout.
+*   **Reason for Rejection**: Every PR is reviewed by a person (U-3). Only
+    `.github/`, gitlinks and binary changes are refused, because those cannot
+    be reviewed as text. The remaining risk is listed under Risks &
+    Mitigations.
 
-### Alternative E: `Refs #N` instead of `Fixes #N`, so only the scan closes issues
+#### Alternative E: `Refs #N` instead of `Fixes #N`, so only the scan closes issues
 
-*   **Pros**: One closer, the scan, so an issue never closes while Mend still
-    reports its ID.
-*   **Cons**: Reviewers no longer see which issues a PR is meant to close, and
-    issues stay open until the next nightly scan after a merge.
-*   **Reason for Rejection**: `Fixes #N` is clearer. A wrong close costs one
-    reopen the next night, with a comment linking the PR.
+*   **Pros**: There is one closer, the scan, so an issue never closes while
+    Mend still reports its ID.
+*   **Cons**: Reviewers no longer see which issues a PR targets. GitHub no
+    longer links the PR to the issue, and vuln-bot uses that link to find an
+    issue's PRs. Issues stay open until the next nightly scan after a merge.
+*   **Reason for Rejection**: `Fixes #N` shows reviewers which issues the PR
+    targets, and gives the bot its PR link. A wrong close costs one reopen the
+    next night (U-4).
 
-### Alternative F: Close and regenerate a bot PR that conflicts, or merge the default branch into it automatically
+#### Alternative F: Close and regenerate a conflicting bot PR, or merge the default branch into it automatically
 
 *   **Pros**: Bot PRs never sit in a conflicted state.
-*   **Cons**: Closing loses review history. Merging automatically needs bob to
-    resolve conflicts and push again, adding a second fix path.
-*   **Reason for Rejection**: Conflicts are rare at this volume. A person
-    merges the default branch in, by hand or with Bob desktop. The job summary
-    lists conflicting bot PRs so they are seen.
+*   **Cons**: Closing loses the review history. Merging automatically needs bob
+    to resolve conflicts and push again, which is a second fix path.
+*   **Reason for Rejection**: At the launch threshold, the sample report has 2
+    IDs, so few bot PRs are open at once. A person merges the default branch in,
+    by hand or with Bob desktop (U-9). The job summary lists conflicting bot
+    PRs.
 
-### Alternative G: Read the artifact of the repository's existing Mend workflow
+#### Alternative G: Read the artifact of the repository's existing Mend workflow
 
-*   **Pros**: No second scan, and the Mend set-up stays in one workflow.
-*   **Cons**: The existing workflow has no schedule. Its steps only run on push
-    and PR. Reading another workflow's artifact needs `workflow_run` plumbing.
-*   **Reason for Rejection**: vuln-bot's own workflow runs Mend in the same
-    repository with the same secrets, so it controls when the scan runs and
-    what the report contains.
+*   **Pros**: There is no second scan, and the Mend set-up stays in one
+    workflow.
+*   **Cons**: The existing workflow has no schedule, and its steps run only on
+    push and PR. Reading another workflow's artifact needs `workflow_run`
+    plumbing.
+*   **Reason for Rejection**: vuln-bot's own workflow runs the same Mend steps
+    in the same repository with the same secrets (U-14). It controls when the
+    scan runs, and it gets the report directly.
 
-### Alternative H: Four jobs (scan → plan → fix → publish)
-
-*   **Pros**: The Mend scan, which runs Gradle, would never share a VM with the
-    App token.
-*   **Cons**: One more artifact hand-off, about a minute more start-up, one
-    more place a run can fail.
-*   **Reason for Rejection**: The Gradle build that Mend runs is merged
-    default-branch code. The App token is created only after the scan, with
-    Gradle daemons off. The user chose three jobs.
-
-### Alternative I: Two jobs, with bob in a Docker container instead of a job of its own
-
-*   **Pros**: Fewer jobs. The image can carry the JDK, Gradle and Go.
-*   **Cons**: The boundary is a container, not a VM. Needs an image per
-    ecosystem. Fails if the container is privileged or gets the Docker socket.
-*   **Reason for Rejection**: A separate job is a stronger boundary and uses
-    the runner's own toolchain set-up.
-
-### Alternative J: pi in every job, including the Mend scan, or pi only in the fix job
-
-*   **Pros (pi everywhere)**: One entry point for everything.
-*   **Pros (pi only in fix)**: Jobs holding the App token load no pi packages.
-    This matches review-bot's rule that jobs without a model stay plain
-    command-line programs.
-*   **Cons**: Putting the scan in pi would wrap the Mend CLI for no gain. Plain
-    command-line programs for plan and publish would split the entry points.
-*   **Reason for Rejection**: The user chose a middle path. The scan is plain
-    workflow steps, as now. `plan`, `fix` and `publish` are pi commands, so
-    later model steps in planning (PSIRT triage) already have a home.
-
-### Alternative K: A plain Node program with no pi at all
+#### Alternative H: A plain Node program with no pi at all
 
 *   **Pros**: Less to install. One ACP session does not need a harness.
 *   **Cons**: The later PSIRT and advisory work will need pi's model
     configuration and packages, as review-bot does.
-*   **Reason for Rejection**: pi is the controller from the first version, for
-    consistency with review-bot and the later work.
+*   **Reason for Rejection**: pi is the controller from the first version
+    (U-20), for consistency with review-bot and for the later work.
 
-### Alternative L: Reuse review-bot's `acp-step.ts` unchanged
+### Design choices
+
+#### Alternative I: Four jobs (scan → plan → fix → publish)
+
+*   **Pros**: The Mend scan would never share a VM with the token that writes
+    issues.
+*   **Cons**: One more artifact hand-off, about a minute more start-up, and one
+    more place a run can fail.
+*   **Reason for Rejection**: The only credential the scan shares a job with is
+    `issues: write` on one repository, and only while the job runs. The App's
+    key is held only by the publish job. Three jobs are enough to separate the
+    credentials that matter (D-1).
+
+#### Alternative J: The fix job gets the code as a tarball, so bob holds no token at all
+
+*   **Pros**: bob would hold no GitHub token of any kind.
+*   **Cons**: One more artifact, and one more step in scan-plan that must run
+    before the Mend scan. The fix job's token can only read a repository that
+    bob already has checked out.
+*   **Reason for Rejection**: It adds steps without protecting anything bob
+    does not already have (R-1).
+
+#### Alternative K: Two jobs, with bob in a Docker container instead of a job of its own
+
+*   **Pros**: Fewer jobs. The image can carry the JDK and Gradle.
+*   **Cons**: Needs an image per ecosystem, and cannot use the repository's own
+    toolchain set-up steps.
+*   **Reason for Rejection**: A separate job uses the runner's toolchain set-up
+    and the repository's own set-up steps directly (D-1).
+
+#### Alternative L: pi in every job including the Mend scan, or pi only in the fix job
+
+*   **Pros (pi everywhere)**: One entry point for everything.
+*   **Pros (pi only in fix)**: The jobs that hold write tokens load no pi
+    packages.
+*   **Cons**: Putting the scan in pi would wrap the Mend CLI without adding any
+    function. Plain command-line programs for plan and publish would split the
+    entry points.
+*   **Reason for Rejection**: The scan is plain workflow steps, and the plan,
+    fix and publish stages are pi commands (D-2). Later model steps in planning,
+    such as PSIRT triage, then already have a place to go.
+
+#### Alternative M: Reuse review-bot's `acp-step.ts` unchanged
 
 *   **Pros**: Less new code.
-*   **Cons**: It is built for a read-only reviewer. It refuses writes and
-    commands, links a read-only workspace, and its prompt text forbids
-    writing. It also imports review-bot's pi extension internals.
-*   **Reason for Rejection**: vuln-bot copies `connection.ts` and
-    `github-client.ts` with a provenance note, and writes a small runner that
-    grants every permission request and logs it.
+*   **Cons**: It is built for a reviewer that only reads:
+    *   it refuses writes and commands;
+    *   it links a read-only workspace;
+    *   its prompt text forbids writing;
+    *   it imports review-bot's pi extension internals.
+*   **Reason for Rejection**: vuln-bot copies review-bot's `connection.ts`,
+    `github-client.ts`, `markdown.ts` and `marker.ts`, each with a provenance
+    note. It writes a small runner that grants every permission request and
+    logs it.
 
-### Alternative M: A reusable workflow called from a short caller in each repository
+#### Alternative N: A reusable workflow called from a short caller in each repository
 
 *   **Pros**: Updates are made in one place.
-*   **Cons**: Per-repository build set-up must fit workflow inputs. A private
-    vuln-bot repository needs the organization's workflow-sharing setting. The
-    caller caps permissions.
-*   **Reason for Rejection**: The user chose a full workflow copied into each
-    repository, as review-bot does. Each repository sees its jobs and
-    permissions, and sets up its own toolchain for bob.
+*   **Cons**:
+    *   Each repository's build set-up must fit the workflow's inputs.
+    *   A private vuln-bot repository needs the organization's
+        workflow-sharing setting.
+    *   The caller caps the permissions.
+*   **Reason for Rejection**: Each repository sees its jobs and permissions,
+    and sets up its own toolchain and test prerequisites for bob in the fix job
+    (D-3).
 
-### Alternative N: One bob session per library group instead of one per run
+#### Alternative O: One bob session per library group instead of one per run
 
-*   **Pros**: A bad bump fails only its own group. Each session has a smaller
+*   **Pros**: A bad change fails only its own group. Each session has a smaller
     context.
-*   **Cons**: More wall time and more code: a commit or revert after each
+*   **Cons**: More wall time, and more code: a commit or a revert after each
     group.
-*   **Reason for Rejection**: At the High threshold the sample report has two
-    IDs. Revisit when the threshold is lowered and runs carry many IDs.
+*   **Reason for Rejection**: At the launch threshold the sample report has 2
+    IDs (D-4). Revisit this when the threshold is lowered and runs carry many
+    IDs.
 
-### Alternative O: GitHub search to find bot issues, or a database for state
+#### Alternative P: Find bot PRs by label, or keep PR lists and attempt counters in the issue marker
+
+*   **Pros**: These do not depend on GitHub's issue-to-PR link.
+*   **Cons**:
+    *   The REST pulls endpoint cannot filter by label, and adding a label is
+        a separate call that can fail.
+    *   Lists and counters turn the issue marker into a store of state.
+*   **Reason for Rejection**: Each issue's linked PRs are available directly
+    from GitHub (`closedByPullRequestsReferences`). Only the latest bot PR
+    matters, so nothing beyond `lastAttempt` needs storing.
+
+#### Alternative Q: GitHub search to find bot issues, or a database for state
 
 *   **Pros**: Search is one call. A database gives queries and history.
 *   **Cons**: Search results lag behind writes, so the bot would create
     duplicate issues. A database is one more thing to run and secure.
-*   **Reason for Rejection**: The REST list endpoint with a label and hidden
-    markers is current and needs nothing else.
+*   **Reason for Rejection**: Listing issues by label through GraphQL reflects
+    writes immediately, and needs no other service.
+
+#### Alternative R: Close an issue only after two clean scans, or require a minimum number of project trees
+
+*   **Pros**: A scan that partly failed (one Gradle project not resolving)
+    would not close issues.
+*   **Cons**:
+    *   Both add state, or a threshold to tune.
+    *   A minimum tree count changes what "usable" means (U-12).
+*   **Reason for Rejection**: A wrong close costs one close and one reopen, the
+    same cost U-4 accepts. The record logs the tree count, so a partial scan can
+    be seen.
 
 --------------------------------------------------------------------------------
 
@@ -738,761 +1105,999 @@ workflow, so each repository sets up what its build needs.
 
 ### Security
 
-*   **Credentials by job.**
+| Job | Holds |
+| --- | --- |
+| scan-plan | the repository's Mend secrets; `GITHUB_TOKEN` with `contents: read`, `issues: write`, `pull-requests: read` |
+| fix | `BOB_API_KEY`; `GITHUB_TOKEN` with `contents: read` |
+| publish | the App token (`contents`, `pull-requests`, `issues` write), except in `dry-run`; `GITHUB_TOKEN` with read permissions |
 
-    | Job | Holds |
-    | --- | --- |
-    | scan-plan | Mend secrets, and an App token limited to issues write and PR read, created after the scan |
-    | fix | `BOB_API_KEY` only, with `permissions: {}` and `persist-credentials: false` |
-    | publish | The App token with contents, pull-requests and issues write |
-
-    The App never gets `workflows`. A test of the reference workflow file
-    checks all of this (see the implementation plan).
-*   **bob's output is untrusted.** The publish job checks `result.json` and the
-    patch before using them. Everything bob wrote that is shown on GitHub (its
-    notes in the PR body and in issue comments) is rendered as inert Markdown
-    with review-bot's `markdown.ts` helpers. That stops mentions, HTML and
-    links from becoming live, as in review-bot's H-51 fix.
-*   **Accepted risk: bot PRs run bob-written build code with secrets before
-    review.** A bot PR is a same-repository branch, so every `pull_request`
-    workflow on it gets the repository's secrets. That includes the Mend
-    workflow, which runs Gradle with `MEND_USER_KEY`. bob reads text from the
-    network (release notes, advisories), so a prompt injection could produce a
-    build-file change that reads those secrets in CI before any person looks
-    at the PR. The user accepted this instead of a path allowlist.
-
-    Ways to reduce it later, if wanted:
-    *   a GitHub environment with required reviewers on secret-using
-        workflows for `vuln-bot/**` branches;
-    *   a ruleset that limits the App to pushing `vuln-bot/**` branches.
-*   **bob can leak its own key.** Use a `BOB_API_KEY` dedicated to vuln-bot,
-    with a spending limit at the provider if one is offered.
-*   **The Mend CLI is unpinned.** See Open Questions.
+*   **The App never gets the `workflows` permission.** `src/workflow.test.ts`
+    checks the job permissions and that every `uses:` is pinned.
+*   **Text from Mend or bob is inert wherever it appears on GitHub.** That
+    covers issue bodies, comments, the PR body and table cells. It is rendered
+    with review-bot's `markdown.ts` helpers and a `tableCell()` helper, so that
+    mentions, HTML, links and `#N` references stay as text.
+*   **Markers are read only from their fixed position.** A marker inside bob's
+    or Mend's text is never read.
+*   **Accepted risks** are listed under Risks & Mitigations.
 
 ### Run time and cost
 
 *   bob reports no cost, so cost is bounded by time:
-    *   45 minutes per session;
+    *   at most 45 minutes per session;
     *   60 minutes for the fix job;
-    *   one session per night in `full` mode.
-*   The run record logs wall time and the number of tool calls as stand-ins
+    *   one session per run, and only when there is fix work.
+*   Scheduled runs do nothing until `VULN_BOT_MODE` is set.
+*   The run record logs wall time and the number of tool calls, as stand-ins
     for cost.
-*   The scan-plan and publish jobs make a few dozen GitHub API calls per run.
-    That is far below any rate limit at the current scale (2 IDs at High in
-    the sample).
+*   GitHub API use per run is low:
+    *   **plan stage:** one paged GraphQL query plus one write per changed
+        issue;
+    *   **publish stage:** under 20 calls.
+
+    At the current scale (2 IDs at the launch threshold in the sample) this
+    stays far below the App installation limit of 5,000 requests per hour.
 
 ### Rollout and rollback
 
 *   **Rollout:**
-    1.  Add the workflow with the repository variable `VULN_BOT_MODE` unset,
-        so the default is `dry-run`.
-    2.  Dispatch it by hand in `dry-run`, then `issues`, then `full` limited
-        to one ID.
-    3.  Set `VULN_BOT_MODE=full` for the schedule.
-    4.  Remove the Gradle entry from `dependabot.yml`.
+    1.  Add the workflow, leaving `VULN_BOT_MODE` unset, so scheduled runs skip.
+    2.  Dispatch the workflow by hand in this order:
+        1.  `dry-run`;
+        2.  `issues`;
+        3.  `full`, limited to one ID.
+    3.  Once E2E steps 1-5 in the Verification Plan pass, set
+        `VULN_BOT_MODE=full`.
+    4.  After a week of nightly runs without errors, remove the Gradle entry
+        from `dependabot.yml`.
 *   **Rollback:**
-    *   Set `VULN_BOT_MODE=dry-run`, or disable the workflow.
+    *   Unset `VULN_BOT_MODE`, or set it to `dry-run`, or disable the workflow.
     *   Open issues and PRs stay as they are.
-    *   Removing the bot means deleting the workflow file and the `vuln-bot`
-        labels. Nothing else is stored.
+    *   To remove the bot, delete the workflow file and the `vuln-bot` labels.
+        Nothing else is stored.
 
 --------------------------------------------------------------------------------
 
-### Additional Resources
+## Additional Resources
 
-*   `concepts_brief.md`: the brainstorm brief with decisions U-1 to U-21.
-*   review-bot design: `../../git/review-bot/docs/plan/README.md`, principles
-    P-1, P-3, P-5 and decisions D-2, D-5, D-19.
-*   review-bot code reused: `src/agent/acp/connection.ts`,
-    `src/platform/github-client.ts`, `src/core/markdown.ts`,
-    `src/core/git-env.ts`, `src/cli/launch.ts`, `src/cli/command-args.ts`,
-    `src/agent/acp/fake-agent.ts`.
-*   review-bot's bob pilot: `local/bob-pilot/` (bob 2.1.0, `acp.json`).
-*   cassandra-sidecar: `.github/workflows/mend-vuln-scan.yaml`,
-    `.github/dependabot.yml`, commit `88e88afa`.
-*   Sample Mend report: `~/Downloads/mend-results.json` (2026-10-23).
+*   `concepts_brief.md` in this repository: the brainstorm brief, with
+    decisions U-1 to U-21.
+*   The review reports in this repository:
+    *   `consolidated_review_report.md`;
+    *   `goldfish_review_report.md`.
+*   The review-bot repository. Its design is in `docs/plan/README.md`. These
+    files are reused:
+    *   `src/agent/acp/connection.ts`;
+    *   `src/agent/acp/fake-agent.ts`;
+    *   `src/agent/acp/outputs.ts` (the approach only);
+    *   `src/setup/installer.ts` (process-group handling);
+    *   `src/platform/github-client.ts`;
+    *   `src/platform/github-fake.ts`;
+    *   `src/core/markdown.ts`;
+    *   `src/core/markdown-testing.ts`;
+    *   `src/core/marker.ts`;
+    *   `src/core/git-env.ts`;
+    *   `src/cli/launch.ts`;
+    *   `src/cli/command-args.ts`;
+    *   `src/cli/ci.ts` (`writeOutputs`);
+    *   `src/ci/workflow.test.ts`;
+    *   `pi-review/command/index.ts`;
+    *   `workflows/review-bot.yml`;
+    *   `local/bob-pilot/agent-dir/acp.json`.
+*   The cassandra-sidecar repository:
+    *   `.github/workflows/mend-vuln-scan.yaml`;
+    *   `.github/workflows/ci.yml`;
+    *   `.github/dependabot.yml`;
+    *   `AGENTS.md`;
+    *   commit `88e88afa`.
+*   The sample Mend report (2026-10-23, taken before `88e88afa`) is not
+    committed. A trimmed copy becomes the fixture `src/sources/fixtures/mend-small.json`.
 
-### Future Improvements
+## Future Improvements
 
 *   **Lower the severity threshold to Medium.** This brings in the asm
-    alignment case and makes one bob session per library group worth
-    revisiting.
-*   **More inputs.** PSIRT cases and security advisories as new finding
-    sources.
+    alignment case, and makes one bob session per library group (Alternative O)
+    worth revisiting.
 *   **Go repositories,** then more Gradle repositories.
-*   **A PR comment from a plain-code `workflow_run` consumer of the PR's own
-    Mend run,** saying which IDs the PR removed and which remain.
+*   **More inputs:** PSIRT cases and security advisories, as new finding
+    sources.
+*   **Pin the Mend CLI** by version and checksum, once Mend publishes
+    versioned URLs.
+*   **Signed commits,** created through the GitHub API, for branches that
+    require them.
+*   **A comment on each bot PR** saying which IDs the PR's own Mend run no
+    longer reports. This would be a plain-code `workflow_run` consumer.
+*   **Closing obsolete bot PRs** whose IDs all went away by other means.
 *   **Release branches.**
-*   **Closing bot PRs whose IDs all went away by other means.**
 
 --------------------------------------------------------------------------------
 
 ## Detailed Implementation Plan
 
-Conventions are copied from review-bot's `AGENTS.md`:
+The conventions are copied from review-bot's `AGENTS.md`:
 
-*   TypeScript run directly by Node 22.19 or later, with type stripping and
-    no build step;
-*   only erasable syntax, and `.ts` in relative imports;
-*   dependencies pinned exactly and installed with `npm ci --ignore-scripts`;
-*   typebox schemas;
-*   `node:test`, and no network or real model in tests.
+*   TypeScript run directly by Node 22.19 or later, using type stripping, with
+    no build step.
+*   Only erasable syntax, and `.ts` in relative imports.
+*   Dependencies pinned exactly, and installed with `npm ci --ignore-scripts`.
+*   typebox schemas.
+*   `node:test`, with no network and no real model in tests.
 
-`src/core` imports nothing from pi, GitHub or Node's process APIs. Files copied
-from review-bot start with a comment naming the source file and commit
-(`7fcb9d0`).
+Files copied from review-bot start with a comment naming the source file and
+the review-bot commit (`7fcb9d0`). A fix to the original in review-bot is
+copied over by hand.
+
+### Phases
+
+Each phase ends with `npm run typecheck` and `npm test` passing.
+
+| Phase | Items | Result |
+| --- | --- | --- |
+| 1. Core | 1-14 | Schemas, the Mend reader, markers, rendering and the planner, with their tests |
+| 2. GitHub and plan | 15-22 | The GitHub client, repository operations, configuration, records and the plan stage |
+| 3. Fix | 23-30 | The ACP runner, prompt, result parsing, patch helpers and the fix stage |
+| 4. Publish and pi | 31-38 | The publish stage, the launcher, the pi command and the default agent directory |
+| 5. Delivery | 39-45 | The action, the reference workflow, the docs, and installation in cassandra-sidecar |
 
 ### Target Files to Create/Modify
 
-#### Repository `vuln-bot` (this repository)
+#### Repository `vuln-bot`: Phase 1
 
 ##### 1. `package.json` (Create)
 
 *   **Type / Scope**: Package manifest.
 *   **Proposed Changes**:
-    *   `"type": "module"`, `engines.node >=22.19.0`, `bin.vuln-bot = src/cli/main.ts`.
-    *   Scripts: `typecheck` (`tsc -p tsconfig.json`) and `test`
-        (`node --test "src/**/*.test.ts" "pi-vuln/**/*.test.ts"`).
+    *   `"type": "module"`, `engines.node` `>=22.19.0`, and
+        `bin.vuln-bot = src/cli/main.ts`.
+    *   Scripts:
+        *   `typecheck`: `tsc -p tsconfig.json`;
+        *   `test`: `node --test "src/**/*.test.ts" "pi-vuln/**/*.test.ts"`.
     *   Dependencies, pinned exactly:
-        *   `@earendil-works/pi-coding-agent` 1.5.2 and `@earendil-works/pi-ai`
-            1.5.2, the same as review-bot;
+        *   `@earendil-works/pi-coding-agent` 1.5.2;
+        *   `@earendil-works/pi-ai` 1.5.2;
         *   `typebox` 1.3.27;
-        *   `@ibm/bob` 2.1.0, the same as review-bot's pilot.
-    *   Dev dependencies: `typescript` 7.0.2 and `@types/node` 22.20.5.
-    *   bob is a dependency of vuln-bot itself, so the action installs it from
-        this lockfile and repositories pin nothing.
+        *   `@ibm/bob` 2.1.0.
+    *   Dev dependencies:
+        *   `typescript` 7.0.2;
+        *   `@types/node` 22.20.5;
+        *   `yaml` 2.9.0, which `workflow.test.ts` uses.
+    *   bob is a dependency of vuln-bot, so the action installs it from this
+        lockfile. Target repositories do not pin a bob version.
 
 ##### 2. `package-lock.json` (Create)
 
 *   **Type / Scope**: Lockfile, generated by `npm install`.
 *   **Proposed Changes**: Pins every transitive version, including bob's
-    ripgrep binary package. It is installed only with `--ignore-scripts`.
+    ripgrep packages (`@vscode/ripgrep` 1.18.0). Installed only with
+    `--ignore-scripts`.
 
 ##### 3. `tsconfig.json` (Create)
 
 *   **Type / Scope**: Type-check configuration.
-*   **Proposed Changes**: Copy of review-bot's, with `include` set to `src`
+*   **Proposed Changes**: A copy of review-bot's, with `include` set to `src`
     and `pi-vuln`.
 
 ##### 4. `.gitignore` (Create)
 
-*   **Type / Scope**: Repository hygiene.
-*   **Proposed Changes**: Ignores `node_modules/`, `runs/`, and `*.local.*`.
+*   **Type / Scope**: Git ignore rules.
+*   **Proposed Changes**: Ignores `node_modules/`, `runs/`, `review_context/`
+    and `*.local.*`.
 
 ##### 5. `AGENTS.md` (Create)
 
-*   **Type / Scope**: Contributor and agent conventions.
+*   **Type / Scope**: Conventions for contributors and agents.
 *   **Proposed Changes**:
-    *   The conventions above.
-    *   A pointer to `docs/designs/vuln-bot.md`.
-    *   The rule that bob never gets a GitHub token and that the fix job's
-        output is untrusted.
-    *   "Never write an API key to a file, log or fixture."
+    *   The conventions above, and a pointer to `docs/designs/vuln-bot.md`.
+    *   Two rules:
+        *   everything the fix job uploads is untrusted;
+        *   only the publish job holds the App token.
+    *   "Never write an API key or token to a file, log or fixture."
 
-##### 6. `README.md` (Create)
-
-*   **Type / Scope**: Overview.
-*   **Proposed Changes**: What vuln-bot does, in a few lines, with links to
-    the design and to `docs/installing.md`.
-
-##### 7. `docs/installing.md` (Create)
-
-*   **Type / Scope**: Operator guide.
-*   **Proposed Changes**:
-    *   **GitHub App:** permissions `contents`, `pull-requests` and `issues`
-        write, and never `workflows`; installed on the target repository.
-    *   **Secrets:** `VULN_BOT_APP_PRIVATE_KEY`, `BOB_API_KEY`, and the
-        existing `MEND_USER_KEY`, `MEND_EMAIL`, `MEND_PRODUCTNAME`.
-    *   **Variables:**
-
-        | Variable | Purpose | Default |
-        | --- | --- | --- |
-        | `VULN_BOT_APP_ID` | The App's ID | required |
-        | `VULN_BOT_MODE` | Mode for scheduled runs | `dry-run` |
-        | `VULN_BOT_SEVERITY` | Lowest severity that gets an issue | `high` |
-        | `VULN_BOT_MEND_PROJECT` | Mend project name | the repository name |
-        | `VULN_BOT_AGENT_DIR` | The repository's own agent directory | the action's default |
-
-    *   Copying `workflows/vuln-bot.yml` and setting the action SHA.
-    *   Choosing the toolchain set-up steps in the fix job.
-    *   The rollout order from Non-Functional Requirements.
-    *   Removing the Gradle entry from `dependabot.yml`.
-    *   Keeping the repository's own Mend workflow, which checks bot PRs
-        (U-10).
-
-##### 8. `src/core/schemas.ts` (Create)
+##### 6. `src/core/schemas.ts` (Create)
 
 *   **Type / Scope**: Data contracts (typebox).
-*   **Proposed Changes**: One schema for each of these:
-    *   `Finding`, `Library`, `Fix`;
-    *   `ScanResult` (usable or not usable);
-    *   `IssueMarker`, with `lastAttempt: { outcome, fixText, pr?, run, at }`;
-    *   `PrMarker`;
-    *   `Plan` (the `plan.json` content);
-    *   `FixResult` (the `result.json` content);
-    *   `AttemptOutcome`, the union of `pr-opened`, `not-fixed`, `timed-out`,
-        `refused`, `declined` and `not-fixed-after-merge`;
-    *   `Mode`, the union of `dry-run`, `issues` and `full`;
-    *   `Severity`, with an ordering helper `atLeast(a, threshold)`.
-
-    Every persisted schema has `v: 1`.
-
-##### 9. `src/core/markers.ts` (Create)
-
-*   **Type / Scope**: Pure helpers.
 *   **Proposed Changes**:
-    *   `encodeIssueMarker`, `decodeIssueMarker`, `encodePrMarker` and
-        `decodePrMarker`. These read and write
-        `<!-- vuln-bot:issue {json} -->`. Decoding returns `undefined` on any
-        parse or schema error.
-    *   `replaceStatusBlock(body, block)`, which rewrites the text between
-        `<!-- vuln-bot:status -->` and `<!-- /vuln-bot:status -->`, or appends
-        the block if it is missing.
-    *   `branchName(ids)`, which returns `vuln-bot/` plus the first 12 hex
-        characters of sha256 over the IDs sorted and joined with `\n`.
-    *   `issueTitle(finding)`, which returns
-        `[vuln-bot] <id> (<severity>) in <first library file>`.
-    *   `titleId(title)`, which reads the ID back from a title. This is the
-        fallback lookup for a labelled issue whose marker was deleted; the plan
-        stage then writes the marker back with the next `update-issue`.
+    *   **Schemas:**
+        *   `Finding`, `Library`, `Fix`;
+        *   `ScanResult`;
+        *   `IssueMarker`, with `lastAttempt: { outcome, fixText, pr?, run, at }`;
+        *   `PrMarker`;
+        *   `Plan` (`plan.json`);
+        *   `Session` (`session.json`);
+        *   `FixResult` (`result.json`).
+    *   **Unions:** `AttemptOutcome` (the six outcomes), `Mode`, `Severity`.
+    *   **Helpers:**
+        *   `atLeast(severity, threshold)`;
+        *   `canonicalId(id)`, which returns the ID trimmed and in upper case.
+    *   Only `IssueMarker` and `PrMarker` carry `v: 1`.
+
+##### 7. `src/core/markers.ts` (Create)
+
+*   **Type / Scope**: Marker encoding and parsing.
+*   **Proposed Changes**: Parsing rules copied from review-bot's
+    `src/core/marker.ts`.
+    *   **Encoding:** `encodeIssueMarker` and `encodePrMarker` produce one line
+        of escaped JSON, with `<`, `>` and `-` written as `<`, `>`
+        and `-`, at most 4 KB.
+    *   **Decoding:** `decodeIssueMarker` and `decodePrMarker` read only the
+        body's last non-empty line. They return `undefined` in any of these
+        cases:
+        *   the line is not a marker;
+        *   the body has more than one `vuln-bot:` marker line;
+        *   the JSON or the schema fails.
+    *   **Neutralising:** `neutralizeMarkers(text)` breaks any `<!-- vuln-bot:`
+        that appears inside untrusted text.
+    *   **Status block:** `replaceStatusBlock(body, block)` replaces the status
+        block, or adds it before the marker line if it is missing.
+    *   **Branch name:** `branchName(ids, runId)` returns
+        `vuln-bot/<sha256(sorted canonical ids joined by \n)[0..12]>-<runId>`.
+    *   **Titles:**
+        *   `issueTitle(finding)` returns
+            `[vuln-bot] <id> (<severity>) in <first file>[ and <n> more]`;
+        *   `titleId(title)` reads the ID back from the title prefix.
+
+##### 8. `src/core/markdown.ts` and `src/core/markdown-testing.ts` (Create, copied)
+
+*   **Type / Scope**: Helpers for inert Markdown, and the test helper for them.
+*   **Proposed Changes**:
+    *   Copied from review-bot: `safeText`, `safeLine`, `safeSummary`,
+        `codeSpan`, and their dependencies. `markdown-testing.ts` provides
+        `liveText`.
+    *   **Added:**
+        *   `breakIssueRefs(s)`, which puts a zero-width space after `#` when
+            digits follow;
+        *   `tableCell(s)`, which applies `safeLine`, then writes `|` as
+            `&#124;` both inside and outside code spans.
+    *   The marker guard covers `vuln-bot:` instead of `review-bot:`.
+
+##### 9. `src/core/render.ts` (Create)
+
+*   **Type / Scope**: Pure Markdown rendering.
+*   **Proposed Changes**:
+    *   **Issue body:** `issueBody(finding, marker, status)` renders the text,
+        the status block, and the marker as the last line.
+    *   **Comments:** `stateComment(kind, details, runUrl)` covers each state
+        change and each outcome.
+    *   **PR body:** `prBody(results, findings, issueNumbers, marker)` renders:
+        *   the table, with every cell through `tableCell`;
+        *   bob's notes, through `safeText`, `breakIssueRefs` and
+            `neutralizeMarkers`;
+        *   the `Fixes #N` lines;
+        *   the marker.
+    *   **Job summary:** `jobSummary(rows)` renders cells through `tableCell`
+        and the whole through `safeSummary`.
 
 ##### 10. `src/core/planner.ts` (Create)
 
 *   **Type / Scope**: Pure planner.
 *   **Proposed Changes**:
-    `plan(input: { scan, issues: BotIssue[], prs: BotPr[], config: { severity, mode, onlyIds? } }) → { actions: Action[], fix: { ids, findings } }`.
-    *   `BotIssue` is `{ number, state, labels, body, marker }`.
-    *   `BotPr` is `{ number, state, merged, mergeable, marker, branch }`.
-    *   `Action` is a tagged union, and every variant has a `reason`:
+    *   **Signature:** `plan({ scan, issues, config }) → { actions, fix, retryLabelSeen }`.
+    *   **Input types:**
+        *   `BotIssue` is `{ number, state, title, body, labels, createdAt, marker, latestPr? }`;
+        *   `BotPr` is `{ number, state, merged, mergeable, headRef }`.
+    *   **`config`** is `{ severity, mode, onlyIds? }`.
+    *   **Actions** form a tagged union, each with a `reason`:
         *   `open-issue`, `reopen-issue`, `update-issue`, `close-issue`;
         *   `record-attempt` (`id`, `outcome`, `pr?`);
-        *   `note-pr` (conflicting, or obsolete because its IDs are gone);
+        *   `note-pr` (`conflicting`, `merge-state-unknown` or `obsolete`);
         *   `ensure-labels`.
-    *   It applies the transition table and the fix-work rules from the
+    *   **Rules:** it applies the rules table and the fix-work rules from the
         Technical Plan.
-    *   `onlyIds` limits both the issue actions and the fix work.
-    *   Mode `issues` empties `fix`. Mode `dry-run` keeps `fix`; the executor
-        skips the writes.
+    *   **`onlyIds`:** it limits every action and the fix work to those IDs.
+    *   **Modes:** in `issues` mode, `fix` is empty. In `dry-run`, `fix` is
+        kept; the stages skip the writes.
 
-##### 11. `src/core/render.ts` (Create)
-
-*   **Type / Scope**: Pure Markdown rendering.
-*   **Proposed Changes**:
-    *   `issueBody(finding, marker, status)`.
-    *   `stateComment(kind, details, runUrl)` for the opened, reopened,
-        closed, `pr-opened`, `not-fixed`, `timed-out`, `refused`, `declined`
-        and `not-fixed-after-merge` comments.
-    *   `prBody(results, findings, issueNumbers, marker)`: the table (ID,
-        severity, library, from, to, issue), bob's notes, the `Fixes #N`
-        lines, and the marker.
-    *   `jobSummary(rows)`.
-
-    All text from Mend or bob goes through `safeText` / `safeLine` from
-    `markdown.ts`.
-
-##### 12. `src/core/markdown.ts` (Create, copied)
-
-*   **Type / Scope**: Inert-Markdown helpers.
-*   **Proposed Changes**: Copied from review-bot `src/core/markdown.ts`, with
-    the functions `render.ts` uses (`safeText`, `safeLine`, `codeSpan`) and
-    their dependencies. Unused review-specific helpers are dropped.
-
-##### 13. `src/core/git-env.ts` (Create, copied)
-
-*   **Type / Scope**: Process environment helper.
-*   **Proposed Changes**: Copied from review-bot. It sets
-    `safe.bareRepository=explicit` in `GIT_CONFIG_*` for the publish job's git
-    calls.
-
-##### 14. `src/sources/types.ts` (Create)
-
-*   **Type / Scope**: Finding-source interface.
-*   **Proposed Changes**:
-    `interface FindingSource { name: string; read(path: string, repoRoot: string): Promise<ScanResult> }`.
-
-##### 15. `src/sources/mend.ts` (Create)
+##### 11. `src/sources/mend.ts` (Create)
 
 *   **Type / Scope**: Mend report reader.
 *   **Proposed Changes**:
-    *   **Not usable** when the file is missing, does not parse, or its top
-        level is not a non-empty array.
-    *   It walks `children` recursively and, for every `vulnerabilities[]`
-        entry, merges by `name` into one `Finding`. Libraries are
-        deduplicated by `name` plus `sha1`. `dependencyFile` is made relative
-        to `repoRoot` by cutting everything up to and including the
-        checkout's path. The ID is lower-case-normalised for comparison and
-        kept as written for display.
-    *   **The fix:** `available` is true when `topFix.type === "UPGRADE_VERSION"`
-        and `topFix.fixResolution` is non-empty.
-    *   It returns `{ usable: true, sha, reportDigest: sha256(file), findings }`,
-        with `sha` passed in by the caller.
+    *   **Signature:** `readMend(path, checkoutRoot, sha) → ScanResult`.
+    *   **Not usable** when:
+        *   the file is missing;
+        *   the file does not parse;
+        *   its top level is not a non-empty array.
+    *   **Walk:** it walks `children` recursively, and merges every
+        `vulnerabilities[]` entry by `canonicalId(name)`. The merge rules
+        (highest severity and score, sorted fix text) are given in "Data
+        contracts".
+    *   **Paths:** `dependencyFile` is made relative by cutting everything up
+        to and including the checkout root. Paths outside the root are kept as
+        they are.
+    *   **Fields used:** it reads `vulnerabilities[].severity`, not
+        `vulnerabilityScoring[].severity`.
+    *   **Record:** it also returns the number of project trees.
 
-##### 16. `src/ecosystems/types.ts`, `src/ecosystems/gradle.ts`, `src/ecosystems/go.ts` (Create)
+##### 12. `src/ecosystems/gradle.ts` (Create)
 
-*   **Type / Scope**: Ecosystem modules.
+*   **Type / Scope**: The Gradle ecosystem.
+*   **Proposed Changes**: Exports two things:
+    *   `isGradle(root)`, which checks for `settings.gradle`,
+        `settings.gradle.kts`, `build.gradle` or `build.gradle.kts`;
+    *   `gradleParagraph`, the prompt paragraph from the Technical Plan.
+
+##### 13. `src/sources/fixtures/` (Create)
+
+*   **Type / Scope**: Test fixtures.
 *   **Proposed Changes**:
-    *   **`types.ts`:**
-        *   `interface Ecosystem { name; detect(repoRoot): boolean; promptParagraph: string }`;
-        *   `detectEcosystems(repoRoot)`.
-    *   **`gradle.ts`:**
-        *   detected by `settings.gradle(.kts)` or `build.gradle(.kts)` at the
-            root;
-        *   its paragraph names `gradle.properties`, `build.gradle`
-            constraints and `resolutionStrategy`, `buildscript` classpaths,
-            version catalogs, and the `because('CVE-…')` comment style.
-    *   **`go.ts`:**
-        *   detected by `go.mod` at the root;
-        *   its paragraph covers `go get <module>@<version>`, `go mod tidy`,
-            `replace` directives, and the import-path change on a major
-            version.
+    *   **`mend-small.json`**, cut from the sample report, holding:
+        *   guava (CVE-2026-102554, high);
+        *   jackson-databind (CVE-2026-110879, critical, with the mixed fix
+            text);
+        *   asm 5.0.3 (CVE-2026-110257, medium);
+        *   bcprov (CVE-2026-97873, medium, with an empty fix).
+    *   **`mend-synthetic.json`**, holding:
+        *   a High ID with an empty fix;
+        *   a High ID whose `topFix.type` is `REPLACE_PACKAGE`;
+        *   one ID on two library versions whose `topFix` values list the same
+            versions in different orders and severities.
+    *   **`mend-empty.json`**, which is `[]`.
+    *   **`mend-not-json.txt`**.
 
-##### 17. `src/github/client.ts` (Create, copied)
+##### 14. Phase 1 tests (Create)
 
-*   **Type / Scope**: GitHub REST client.
-*   **Proposed Changes**: Copied from review-bot
-    `src/platform/github-client.ts` with GraphQL removed. It keeps:
-    *   the injectable `fetch`;
-    *   retries on rate limits and 5xx;
-    *   the probe-before-retry rule for POSTs, so a retry never creates an
-        issue or PR twice;
-    *   the token only in the Authorization header.
+*   **Type / Scope**: Unit tests.
+*   **Proposed Changes**:
 
-##### 18. `src/github/repo.ts` (Create)
+    | Test file | What it covers |
+    | --- | --- |
+    | `src/sources/mend.test.ts` | Merging an ID across trees. Library dedupe. Relative paths. Fix available or not. Sorted fix text being equal across different orders. The highest severity winning. Not usable for a missing, empty or non-JSON report. The tree count. |
+    | `src/core/markers.test.ts` | Round trips. `-->` in `fixText` survives encoding. Two marker lines read as none. A marker inside the text above the last line is ignored. The status-block replace keeps text outside the block. `branchName` is stable under ID order and changes with the run ID. Title round trip. |
+    | `src/core/planner.test.ts` | Table-driven: one case per row of the rules table and per fix-work rule. Includes: threshold filtering; closing on a severity drop; `onlyIds` leaving other issues alone; each mode; `declined` recorded once; `not-fixed-after-merge` from a merged latest PR; a changed fix text; the retry label and `retryLabelSeen`; reopening an issue a person closed; an obsolete open PR; `CONFLICTING` and `UNKNOWN` merge states. |
+    | `src/core/render.test.ts` | `Fixes` lines only for fixed IDs. bob's text made inert: mentions, HTML, links, `#7` and an embedded `<!-- vuln-bot:` marker. A `\|` in a table cell. The title format. |
+    | `src/core/markdown.test.ts` | review-bot's H-51 cases, copied from `src/pipeline/publish.test.ts`, plus `tableCell` and `breakIssueRefs`. |
+    | `src/imports.test.ts` | `src/core/` imports nothing from pi, GitHub or `node:child_process` / `node:process`. `planner.ts` and `stages/publish.ts` import nothing from `sources/` or `ecosystems/`. |
+
+#### Repository `vuln-bot`: Phase 2
+
+##### 15. `src/github/client.ts` (Create, copied)
+
+*   **Type / Scope**: GitHub REST and GraphQL client.
+*   **Proposed Changes**: Copied from review-bot's
+    `src/platform/github-client.ts`.
+    *   **Kept:** the injectable `fetch`; the retries on rate limits and 5xx;
+        GraphQL; and the rule that a POST is retried only when the caller
+        supplies a probe.
+    *   **Changed:**
+        *   `clientFromEnv` reads `VULN_BOT_TOKEN`;
+        *   the User-Agent and the error text say `vuln-bot`;
+        *   `assertInstallationToken` is kept.
+
+##### 16. `src/github/repo.ts` (Create)
 
 *   **Type / Scope**: The GitHub operations vuln-bot uses.
 *   **Proposed Changes**:
-    *   `listBotIssues()`: label `vuln-bot`, state `all`, paged.
-    *   `listBotPrs()`: open PRs with label `vuln-bot`, and the 100 most
-        recently updated closed ones. For each open PR it fetches `mergeable`.
-    *   `createIssue`, `updateIssueBody`, `setIssueState(open|closed)`,
-        `comment`, `removeLabel`, `ensureLabels(names)`.
-    *   `createPr({ head, base, title, body, labels })`.
-    *   `getBranch(name)`.
+    *   `listBotIssues()`: one paged GraphQL query, as described in "Reading
+        issues and their PRs from GitHub". It returns `BotIssue[]` with
+        `latestPr` set to the highest-numbered linked PR whose head branch
+        starts with `vuln-bot/`.
+    *   `getDefaultBranch()`: not needed. The workflow passes
+        `on-default-branch`.
+    *   **Writes, each with its retry probe:**
 
-##### 19. `src/github/fake.ts` (Create)
+        | Operation | Probe |
+        | --- | --- |
+        | `createIssue` | lists issues with the label and matches the marker ID |
+        | `createPr` | `GET /pulls?head=<owner>:<branch>&state=open` |
+        | `comment` | none: a failure is recorded, not retried |
+        | `ensureLabels` | none needed: a 422 response means the label exists |
+        | `updateIssue` (body, title) | none needed: an idempotent PATCH |
+        | `setIssueState`, `addLabels`, `removeLabel`, `requestReviewers` | none needed: idempotent |
 
-*   **Type / Scope**: Test fake.
-*   **Proposed Changes**: An in-memory implementation of `repo.ts`'s
-    interface, recording every call. Used by the stage tests.
+    *   `getBotUserId(slug)`: `GET /users/<slug>[bot]`.
+    *   **Labels and colours:**
+        *   `vuln-bot`: `d73a4a`;
+        *   `vuln-bot/retry-update`: `fbca04`;
+        *   `dependencies`: `0366d6`;
+        *   `security`: `b60205`.
 
-##### 20. `src/agent/acp/connection.ts` (Create, copied)
+##### 17. `src/github/fake.ts` (Create, adapted)
 
-*   **Type / Scope**: ACP JSON-RPC over stdio.
-*   **Proposed Changes**: Copied from review-bot, with one change: the
-    constructor accepts `detached: true` and exposes the child PID, so the fix
-    step can signal the process group.
+*   **Type / Scope**: Test fake at the `fetch` level.
+*   **Proposed Changes**: Adapted from review-bot's
+    `src/platform/github-fake.ts`.
+    *   **Routes:**
+        *   the GraphQL issues and linked-PR query;
+        *   issues, comments, labels, pulls, users and refs.
+    *   **Kept from the original:**
+        *   paging through `Link` headers;
+        *   recording every request;
+        *   fault injection: `afterEffect` (the write took effect, then the
+            request failed) and `network` errors.
 
-##### 21. `src/agent/acp/fix-step.ts` (Create)
+##### 18. `src/core/git-env.ts` (Create, copied)
 
-*   **Type / Scope**: Writer-mode ACP runner.
-*   **Proposed Changes**:
-    `runFixSession({ agent: AcpAgentConfig, cwd, prompt, limits: { sessionMs, idleMs, cancelGraceMs, termGraceMs, maxCorrections }, signal }) → { endedBy: "finished" | "cancelled" | "terminated" | "killed", finalText, transcript[], permissions[], toolCalls, wallMs }`.
-    1.  `initialize` with protocol version 1 and capabilities
-        `{ fs: { readTextFile: false, writeTextFile: false }, terminal: false }`.
-    2.  `session/new` with `cwd` = the checkout, then `set_model` if
-        configured.
-    3.  `session/prompt` with the prompt.
-    4.  Every `session/request_permission` is answered with the first option
-        whose kind is `allow_always` or `allow_once`, and logged.
-    5.  The final message text is collected.
-    6.  If the result block is missing or invalid, it sends one correction
-        prompt.
+*   **Type / Scope**: Process environment helper.
+*   **Proposed Changes**: Copied from review-bot unchanged. It sets
+    `safe.bareRepository=explicit` for vuln-bot's own git calls.
 
-    Limits and the stop order are as in the Technical Plan. The environment
-    comes from the allowlist, and `GRADLE_OPTS` gets
-    `-Dorg.gradle.daemon=false` added.
-
-##### 22. `src/agent/acp/fake-agent.ts` (Create, adapted)
-
-*   **Type / Scope**: Test fake agent.
-*   **Proposed Changes**: Adapted from review-bot's scripted agent. A script
-    can:
-    *   write files in `cwd`;
-    *   ask for permission;
-    *   stay silent for a set time;
-    *   ignore `session/cancel`;
-    *   start a child process (to test the process-group kill);
-    *   end with a given text.
-
-##### 23. `src/agent/prompt.ts` (Create)
-
-*   **Type / Scope**: Prompt builder.
-*   **Proposed Changes**:
-    `buildFixPrompt(findings, ecosystems, repoName) → string`. It writes the
-    five parts from the Technical Plan, in order. Mend's fix text and
-    description are quoted inside fenced blocks marked as data.
-
-##### 24. `src/agent/result.ts` (Create)
-
-*   **Type / Scope**: Result parsing.
-*   **Proposed Changes**:
-    *   `extractResult(finalText) → FixResult | { error }` finds the last
-        fenced `json` block and checks it against `FixResult`. The approach is
-        adapted from review-bot `outputs.ts` `extractCalls`.
-    *   `checkClaims(result, requestedIds) → { ok, errors }` checks that every
-        reported ID was requested and that every requested ID has a status.
-
-##### 25. `src/agent/routing.ts` (Create)
-
-*   **Type / Scope**: Role to agent.
-*   **Proposed Changes**: `resolveFixer(settings, acpConfig)` reads
-    `vulnBot.roles.fixer` from `settings.json`. A model `acp/<name>` returns
-    that agent's start configuration from `acp.json`. Any other provider is a
-    configuration error in v1, with the message "only ACP fixers are
-    supported".
-
-##### 26. `src/config.ts` (Create)
+##### 19. `src/config.ts` (Create)
 
 *   **Type / Scope**: Configuration.
-*   **Proposed Changes**: It reads the agent directory (`settings.json` key
-    `vulnBot`: `roles`, `commitPrefix`, `limits`; and `acp.json`), then
-    command-line options, which win:
-    *   `--mode`;
-    *   `--severity`;
-    *   `--ids` (comma-separated);
-    *   `--repo`;
-    *   `--default-branch`;
-    *   `--ref`;
-    *   `--sha`;
-    *   `--report`;
-    *   `--plan`;
-    *   `--fix-dir`;
-    *   `--runs-dir`;
-    *   `--run-url`.
+*   **Proposed Changes**:
+    *   **Agent directories.** It reads the action's `agent/` directory, then
+        merges the repository's agent directory over it, if `--agent-dir` is
+        given:
+        *   `settings.json` `vulnBot` keys are merged key by key;
+        *   `acp.json` agents are merged by name.
+    *   **Placeholders in `acp.json`.**
+        *   `${ACTION_ROOT}` in `command` and `args` is replaced with the
+            vuln-bot install root;
+        *   a `command` of `node` becomes `process.execPath`.
 
-    Invalid values are a usage error, exit code 2.
+        Agent entries are validated as review-bot's `readAcpAgents` validates
+        them.
+    *   **Settings:**
+        *   `vulnBot.fixer` (default `bob`);
+        *   `vulnBot.commitPrefix` (default `chore(deps):`);
+        *   `vulnBot.reviewers` (default none);
+        *   `vulnBot.limits.sessionMinutes` (default 45);
+        *   `vulnBot.limits.idleMinutes` (default 20).
+    *   **Command-line options,** which override settings:
+        *   `--mode`, `--severity`, `--ids` (comma-separated);
+        *   `--repo` (`owner/name`), `--on-default-branch` (`true`/`false`);
+        *   `--sha`, `--run-url`, `--deadline` (epoch seconds);
+        *   path options, made absolute by the launcher: `--checkout`,
+            `--report`, `--plan`, `--fix-dir`, `--runs-dir`, `--agent-dir`.
+    *   **Errors:** an invalid value is a usage error, with exit code 2.
 
-##### 27. `src/stages/plan.ts` (Create)
+##### 20. `src/record.ts` (Create)
+
+*   **Type / Scope**: Run record and job summary.
+*   **Proposed Changes**:
+    *   `writeRecord(runsDir, job, data)` writes
+        `<runsDir>/<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>/<job>.json`.
+    *   `redact(text, env)` replaces these values with `[redacted]`:
+        *   the value of `BOB_API_KEY`;
+        *   the value of every variable whose name contains `TOKEN`;
+        *   the values of `ACTIONS_*` variables.
+
+        It runs on the record and the transcript before they are written.
+    *   `appendSummary(rows)` appends `jobSummary` to `$GITHUB_STEP_SUMMARY`,
+        when that variable is set.
+    *   `writeOutputs(map)` is copied from review-bot's `src/cli/ci.ts`, and
+        appends to `$GITHUB_OUTPUT`.
+
+##### 21. `src/stages/plan.ts` (Create)
 
 *   **Type / Scope**: The plan stage.
 *   **Proposed Changes**:
-    1.  If `--ref` is not the default branch, force the mode to `dry-run`.
-        A scan of another branch must never open, reopen or close issues,
-        because issues track the default branch only.
-    2.  Read the report through `mend.ts`.
-    3.  If the scan is not usable, write the record and summary and exit 1.
-    4.  Read issues and PRs, then call `plan()`.
-    5.  Unless the mode is `dry-run`, carry out the actions in this order:
+    1.  If `--on-default-branch` is false, force the mode to `dry-run`.
+    2.  Read the report with `readMend`. If it is not usable, write the record
+        and the summary, and exit 1.
+    3.  Run `listBotIssues()`, then `plan()`.
+    4.  Unless the mode is `dry-run`, carry out the actions in this order:
         1.  `ensure-labels`;
         2.  opens, reopens and updates;
         3.  closes;
         4.  `record-attempt`.
-    6.  Write `plan.json`.
-    7.  Set the action output `has-fix-work` (true when `fix.ids` is not empty
-        and the mode is not `issues`).
-    8.  Write the record and summary rows.
 
-    A failed GitHub call is recorded, and the stage continues with the other
-    actions. It exits 1 at the end if anything failed.
+        Each failed write is recorded, and the stage continues with the other
+        actions.
+    5.  Write `plan.json` under `--runs-dir`, with `issueNumbers` and
+        `retryLabelSeen`.
+    6.  Write the outputs `mode`, `ids` (the fix-work IDs, comma-separated)
+        and `has-fix-work`. `has-fix-work` is true when `fix.ids` is not empty
+        and the mode is not `issues`.
+    7.  Write the record and the summary rows.
+    8.  Exit 1 if any write failed (R-3), otherwise 0.
 
-##### 28. `src/stages/fix.ts` (Create)
+##### 22. Phase 2 tests (Create)
 
-*   **Type / Scope**: The fix stage.
+*   **Type / Scope**: Unit and stage tests.
 *   **Proposed Changes**:
-    1.  Read `plan.json` and check that the checkout's HEAD equals `scanSha`.
-    2.  Detect the ecosystems and build the prompt.
-    3.  Resolve the fixer and run `runFixSession`.
-    4.  Extract the result.
-    5.  Produce the patch through `patch.ts`.
-    6.  Write `result.json` (or a `{ error }` result), `patch.diff`,
-        `transcript.jsonl` and the record into `--fix-dir`.
 
-    It exits 0 whenever it wrote these files, so publish can record the
-    outcome, and exits 1 only on a configuration error.
+    | Test file | What it covers |
+    | --- | --- |
+    | `src/github/repo.test.ts` | Against the fetch fake: GraphQL paging; `latestPr` picks the highest-numbered `vuln-bot/` branch and ignores others; each probe under an `afterEffect` failure creates exactly one issue or PR; a 422 from a label counts as success. |
+    | `src/config.test.ts` | Merging an agent directory; `${ACTION_ROOT}` and `node` replaced; command-line options override settings; exit 2 on an invalid value. |
+    | `src/record.test.ts` | `redact` removes token, key and `ACTIONS_*` values from nested data and from transcript lines; the run-ID directory name. |
+    | `src/stages/plan.test.ts` | `dry-run` writes nothing; `--on-default-branch false` forces `dry-run`; an unusable scan writes nothing and exits 1; a failed comment is recorded, other actions continue, and the exit code is 1; outputs are written; `retryLabelSeen` is written. |
 
-##### 29. `src/stages/patch.ts` (Create)
+#### Repository `vuln-bot`: Phase 3
+
+##### 23. `src/agent/acp/connection.ts` (Create, copied)
+
+*   **Type / Scope**: ACP JSON-RPC over stdio.
+*   **Proposed Changes**: Copied from review-bot, with two changes:
+    *   the constructor accepts `detached: true` and exposes the child's PID;
+    *   `close()` is left as it is, because `fix-step.ts` kills the process
+        group itself.
+
+##### 24. `src/agent/acp/fix-step.ts` (Create)
+
+*   **Type / Scope**: The ACP runner for an agent that writes files and runs
+    commands.
+*   **Proposed Changes**:
+    *   **Signature:**
+
+        ```text
+        runFixSession({ agent, cwd, prompt, validate, limits: { sessionMs, idleMs, cancelGraceMs: 30000, termGraceMs: 10000, maxCorrections: 1 }, signal })
+          → { session: Session, finalText, transcript[], permissions[] }
+        ```
+
+    *   **`AcpAgentConfig`** (`command`, `args`, `env`, `model`) is defined
+        here. `agent.env` is merged over the inherited environment.
+    *   **Protocol:** it follows the Technical Plan's ACP runner section. That
+        covers `initialize`, `session/new` with `mcpServers: []`,
+        `session/set_model` with `{ sessionId, modelId }`, the permission
+        choice, the stop sequence and the cleanup by process group, all copied
+        from review-bot's `installer.ts`.
+    *   **`endedBy` mapping:**
+
+        | What happened | `endedBy` | `errorKind` |
+        | --- | --- | --- |
+        | The prompt round ended (any stop reason) | `finished` | — |
+        | Stopped by a limit or `signal`, and cancel answered within the grace period | `cancelled` | — |
+        | Stopped, and SIGTERM ended it | `terminated` | — |
+        | Stopped, and only SIGKILL ended it | `killed` | — |
+        | The agent could not start, or `acp.json` is invalid | `error` | `config` |
+        | Authentication was required, or the provider returned an error | `error` | `provider` |
+        | The agent exited mid-session, the protocol versions did not match, or a reply was malformed | `error` | `agent` |
+
+        `stopReason` records an ACP stop reason (`end_turn`, `refusal`,
+        `max_tokens`, `max_turn_requests`) when there is one.
+    *   **Correction round:** when `validate(finalText)` fails, it sends one
+        correction prompt with the validation error.
+
+##### 25. `src/agent/acp/fake-agent.ts` (Create, adapted)
+
+*   **Type / Scope**: Fake agent for tests.
+*   **Proposed Changes**: Adapted from review-bot's scripted agent.
+    *   **Kept:** the `deaf` scenario, which ignores cancel.
+    *   **Replaced:** the opening calls to `fs/read_text_file` and
+        `fs/write_text_file`, with direct file writes in `cwd`.
+    *   **Added scenarios:**
+        *   ask for permission;
+        *   stay silent for a set time;
+        *   start a child process that ignores SIGTERM;
+        *   exit mid-session;
+        *   reply `AUTH_REQUIRED`;
+        *   end with a given text, including text with a ```diff block
+            before the `json` block.
+    *   **Logging:** it logs its environment, through `FAKE_ACP_LOG`.
+
+##### 26. `src/agent/prompt.ts` (Create)
+
+*   **Type / Scope**: Prompt builder.
+*   **Proposed Changes**: `buildFixPrompt(findings, gradleParagraph, repoName)`
+    writes the five parts from the Technical Plan in order. Text from Mend goes
+    inside fenced blocks marked as data.
+
+##### 27. `src/agent/result.ts` (Create)
+
+*   **Type / Scope**: Result parsing.
+*   **Proposed Changes**:
+    *   **`extractResult(finalText)`** walks the fenced blocks in order. It
+        pairs each opening fence with its matching close, as review-bot's
+        `markdown.ts` `readBlocks` does. It takes the last block whose info
+        string is `json`, and checks it against `FixResult`. It returns either
+        `FixResult` or `{ error }`.
+    *   **`checkClaims(result, requestedIds)`** returns
+        `{ errors, missingIds }`. Three cases:
+        *   an ID that was not requested is an error;
+        *   a requested ID with no entry goes into `missingIds`;
+        *   a missing ID becomes `not-fixed` ("no status") and does not reject
+            the whole result.
+
+##### 28. `src/stages/patch.ts` (Create)
 
 *   **Type / Scope**: Patch helpers.
 *   **Proposed Changes**:
-    *   `makePatch(repoRoot, baseSha)`: `git add -A`, then
-        `git diff --cached --binary <baseSha>`.
-    *   `checkPatch(patch, repoRoot)`: no path under `.github/`, size under
-        1 MB, and `git apply --check` succeeds.
-    *   `applyPatch(patch, repoRoot)`.
+    *   `makePatch(checkout, baseSha)`: `git add -A`, then
+        `git diff --cached <baseSha>` (without `--binary`). Also returns
+        `treeChanged`.
+    *   `checkPatch(patch, checkout)` checks, in order:
+        1.  size under 1 MB;
+        2.  no mode-160000 entries (from `git apply --numstat -z` plus
+            `--summary`);
+        3.  no path, on either side of a rename, under `.github/`;
+        4.  `git apply --check` succeeds.
 
-    git runs with `git-env.ts`'s environment.
+        It returns the first failure.
+    *   `applyPatch(patch, checkout)`.
+    *   git runs with `git-env.ts`'s environment and `core.hooksPath=/dev/null`.
 
-##### 30. `src/stages/publish.ts` (Create)
+##### 29. `src/stages/fix.ts` (Create)
+
+*   **Type / Scope**: The fix stage.
+*   **Proposed Changes**:
+    1.  Read `plan.json`, and check that `HEAD` of `--checkout` equals
+        `scanSha`. If either fails, write a `config` error `session.json` and
+        exit 0.
+    2.  If `isGradle(checkout)` is false, write a `config` error and exit 0.
+    3.  Build the prompt.
+    4.  Run `runFixSession`, with:
+        *   `sessionMs = min(sessionMinutes, deadline − now)`;
+        *   the abort signal from the pi command;
+        *   `validate` = `extractResult` succeeds.
+    5.  Write the following into `--fix-dir`, which is under `runner.temp`:
+        *   `session.json`;
+        *   `result.json` (if a result was extracted);
+        *   `patch.diff`;
+        *   the redacted `transcript.jsonl`;
+        *   the record.
+
+    It exits 0 whenever it wrote `session.json`, so the publish stage can
+    record the outcome. It exits 1 only when it could not write its files.
+
+##### 30. Phase 3 tests (Create)
+
+*   **Type / Scope**: Runner and stage tests.
+*   **Proposed Changes**:
+
+    | Test file | What it covers |
+    | --- | --- |
+    | `src/agent/acp/fix-step.test.ts` | With the fake agent: permission requests granted (`allow_once` first) and logged; the idle and session limits; cancel honoured (`cancelled`); cancel ignored, so SIGTERM is sent (`terminated`); a child that ignores SIGTERM, so SIGKILL is sent (`killed`), and the child is gone afterwards; the agent exiting (`error`/`agent`); `AUTH_REQUIRED` (`error`/`provider`); a start failure (`error`/`config`); the environment inherited plus `agent.env`; `GRADLE_OPTS` daemon flag added; the correction round. |
+    | `src/agent/prompt.test.ts` | Order of the parts; Mend text inside data fences; one entry per finding. |
+    | `src/agent/result.test.ts` | The last `json` block wins over an earlier ```diff block; schema errors; IDs that were not requested; missing IDs reported, not rejected. |
+    | `src/stages/patch.test.ts` | New files included; ignored build output excluded; a binary change refused by `git apply --check`; an untracked nested git repository refused as a gitlink; `.github/` refused, including a rename into it; the size limit. |
+    | `src/stages/fix.test.ts` | `HEAD` differs from `scanSha` (`config` error, exit 0); a non-Gradle repository; the deadline shortens the session limit; an abort mid-session still writes `session.json`, the record and the patch; the transcript is redacted. |
+
+#### Repository `vuln-bot`: Phase 4
+
+##### 31. `src/stages/publish.ts` (Create)
 
 *   **Type / Scope**: The publish stage.
 *   **Proposed Changes**:
-    1.  Read `plan.json` and the fix directory.
-    2.  Check, in this order: the result schema, `checkClaims`, a non-empty
-        patch when anything is `fixed`, then `checkPatch`.
-    3.  If a check fails, record `refused` on all requested IDs.
-    4.  Otherwise, unless the mode is `dry-run`:
-        1.  apply the patch;
-        2.  commit as the App, with subject `<commitPrefix> Fix <ids>`;
-        3.  push `branchName(fixedIds)` with `--force` only when the branch
-            exists without an open PR;
-        4.  open the PR, or adopt an existing open PR with the same marker
-            IDs;
-        5.  record `pr-opened` on fixed IDs, and `not-fixed` or `timed-out`
-            (from `endedBy`) on the rest;
-        6.  remove `vuln-bot/retry-update` from every attempted issue.
-    5.  Write the record and summary rows.
+    1.  Take `mode`, `ids` and `sha` from command-line options, which the
+        workflow fills from scan-plan's outputs.
+    2.  Read `plan.json` from scan-plan's artifact, for the findings,
+        `issueNumbers` and `retryLabelSeen`. Read the fix directory if it
+        exists.
+    3.  Map the session's ending to outcomes, using the outcome table in the
+        Technical Plan. A missing fix directory means `timed-out` for every
+        ID.
+    4.  For the IDs that are left, run the checks in the Technical Plan's
+        order. A failure means `refused` for those IDs.
+    5.  Unless the mode is `dry-run`, carry out publish steps 1-6 from the
+        Technical Plan: re-read and adopt, commit, push, open the PR, record
+        the attempts, remove the retry labels.
+    6.  In `dry-run`, render the PR body into the summary and write nothing to
+        GitHub.
+    7.  Write the record and the summary.
 
-    If bob fixed nothing, no PR is opened and only attempts are recorded.
-
-##### 31. `src/record.ts` (Create)
-
-*   **Type / Scope**: Run record and job summary.
-*   **Proposed Changes**:
-    *   `writeRecord(runsDir, job, data)` writes `runs/<run-id>/<job>.json`
-        with the versions, inputs, actions and results.
-    *   `appendSummary(rows)` appends a Markdown table to
-        `$GITHUB_STEP_SUMMARY` when it is set.
-
-    No secret value is written. Records hold names of environment variables,
-    never values.
+    If no ID is `fixed`, it opens no PR and only records attempts.
 
 ##### 32. `src/cli/command-args.ts` (Create, copied)
 
 *   **Type / Scope**: Argument splitting for pi command text.
-*   **Proposed Changes**: Copied from review-bot unchanged.
+*   **Proposed Changes**: Copied from review-bot. Only the doc comments
+    change.
 
 ##### 33. `src/cli/launch.ts` (Create, adapted)
 
-*   **Type / Scope**: pi launcher.
-*   **Proposed Changes**: Adapted from review-bot `src/cli/launch.ts`.
-    `vuln-bot launch <plan|fix|publish> [options]` starts pi from this
-    install's `node_modules` with:
-    *   `-ne -e <pi-vuln>`, `--no-approve` and `--offline`;
-    *   stdin closed, an empty temporary working directory, and an empty
-        private agent directory for the parent pi;
-    *   signals forwarded.
+*   **Type / Scope**: The pi launcher.
+*   **Proposed Changes**: Adapted from review-bot's `src/cli/launch.ts`.
+    *   **What it runs:**
 
-    The stage name and the options are passed as
-    `/vuln-bot <stage> <options>`. The exit code is the command's.
+        ```text
+        node <pi cli.js> -ne -e <pi-vuln> -ns -np --no-themes -nc -na --no-session --offline -p "/vuln-bot <stage> <quoted options>"
+        ```
+
+    *   **Process settings:**
+        *   cwd: a new, empty temporary directory, checked with
+            `assertIsolatedLocation`, copied from review-bot's
+            `src/platform/snapshot.ts`;
+        *   stdin: ignored;
+        *   signals: SIGTERM, SIGINT and SIGHUP are forwarded.
+    *   **Environment:** the parent's, plus:
+        *   `PI_CODING_AGENT_DIR=<empty private dir>`;
+        *   `PI_OFFLINE=1`;
+        *   `PI_SKIP_VERSION_CHECK=1`;
+        *   `PI_TELEMETRY=0`;
+        *   the `safe.bareRepository` setting from `git-env.ts`.
+    *   **Options:** the six path options are made absolute against the
+        launcher's working directory. The option table is vuln-bot's own, in
+        `config.ts`, and replaces review-bot's `review.ts`.
+    *   **Exit code:** the command's.
 
 ##### 34. `src/cli/main.ts` (Create)
 
 *   **Type / Scope**: CLI entry.
 *   **Proposed Changes**:
-    *   `vuln-bot launch …`, as above.
-    *   `vuln-bot plan|fix|publish …` runs a stage directly without pi, for
-        tests and local debugging.
+    *   `vuln-bot launch <plan|fix|publish> …` starts the stage through pi, as
+        above. CI uses this path.
+    *   `vuln-bot plan|fix|publish …` runs a stage directly, without pi. This
+        is for local debugging.
     *   `vuln-bot --help`.
 
 ##### 35. `pi-vuln/package.json` (Create)
 
 *   **Type / Scope**: pi package manifest.
-*   **Proposed Changes**:
-    `"pi": { "extensions": ["./command/index.ts"] }`, with peer dependencies
-    on pi and typebox, as in review-bot's `pi-review/package.json`.
+*   **Proposed Changes**: `"pi": { "extensions": ["./command/index.ts"] }`,
+    and peer dependencies on pi and typebox, as in review-bot's
+    `pi-review/package.json`.
 
 ##### 36. `pi-vuln/command/index.ts` (Create)
 
 *   **Type / Scope**: The `/vuln-bot` pi command.
-*   **Proposed Changes**:
-    *   It registers `vuln-bot`, splits the arguments with `command-args.ts`,
-        and dispatches to `stages/<stage>.ts`.
-    *   It catches every error and sets the exit code itself.
-    *   It writes results only to files.
-    *   It uses an unref'd exit timer after the run, as review-bot does
-        (`PRINT_EXIT_GRACE_MS`).
+*   **Proposed Changes**: Following review-bot's `pi-review/command/index.ts`,
+    it:
+    *   registers `vuln-bot`;
+    *   splits the arguments with `command-args.ts`, and dispatches to
+        `stages/<stage>.ts` with an `AbortController` signal;
+    *   on `session_shutdown`, aborts that controller and waits for the stage,
+        so a cancelled job still writes its files;
+    *   refuses a second run while one is active;
+    *   catches every error and sets the exit code;
+    *   writes results only to files;
+    *   ends the process after the run with an unref'd timer
+        (`PRINT_EXIT_GRACE_MS`, 5 s).
 
 ##### 37. `agent/settings.json` and `agent/acp.json` (Create)
 
-*   **Type / Scope**: Default agent directory shipped with the action.
+*   **Type / Scope**: The default agent directory, shipped with the action.
 *   **Proposed Changes**:
     *   **`settings.json`:**
+
         ```json
-        { "vulnBot": { "roles": { "fixer": "acp/bob" },
-          "commitPrefix": "chore(deps):",
+        { "vulnBot": { "fixer": "bob", "commitPrefix": "chore(deps):",
           "limits": { "sessionMinutes": 45, "idleMinutes": 20 } } }
         ```
+
     *   **`acp.json`:**
+
         ```json
         { "agents": { "bob": { "command": "node",
-          "args": ["<action>/node_modules/@ibm/bob/dist/bob.js", "acp",
+          "args": ["${ACTION_ROOT}/node_modules/@ibm/bob/dist/bob.js", "acp",
                    "--accept-license", "--disable-mcp", "--log-level", "warn"] } } }
         ```
-        `<action>` is resolved at run time.
 
-##### 38. `action/action.yml` (Create)
+##### 38. Phase 4 tests (Create)
 
-*   **Type / Scope**: Composite GitHub Action, run on the runner (not a
-    container).
-*   **Proposed Changes**:
-    *   **Inputs:**
-        *   `stage` (`plan`, `fix` or `publish`), required;
-        *   `token`, for plan and publish;
-        *   `mode`, `severity`, `ids`;
-        *   `agent-dir`;
-        *   `report`, `plan`, `fix-dir`.
-    *   **Steps:**
-        1.  `actions/setup-node` pinned by SHA, Node 22.
-        2.  `npm ci --ignore-scripts` in `${{ github.action_path }}/..`.
-        3.  Run `node src/cli/main.ts launch <stage>` with:
-            *   `--repo ${{ github.repository }}`;
-            *   `--default-branch ${{ github.event.repository.default_branch }}`;
-            *   `--runs-dir ${{ runner.temp }}/vuln-bot/runs`;
-            *   the run URL;
-            *   the inputs.
-
-            The token goes in through the environment variable
-            `VULN_BOT_TOKEN`, never as an argument.
-    *   **Outputs:** `has-fix-work`.
-
-##### 39. `workflows/vuln-bot.yml` (Create)
-
-*   **Type / Scope**: Reference workflow, copied into target repositories.
-*   **Proposed Changes**:
-    *   **Triggers:**
-        *   `schedule: cron "23 2 * * *"`;
-        *   `workflow_dispatch`, with inputs `mode` (`dry-run`, `issues` or
-            `full`; default `dry-run`) and `ids` (string, optional).
-    *   **Defaults:** `permissions: {}` at the top, and
-        `concurrency: { group: vuln-bot, cancel-in-progress: false }`.
-    *   **Job `scan-plan`** (`timeout-minutes: 30`):
-        *   **Permissions:** `contents: read`.
-        *   **Steps, in order:**
-            1.  Checkout of the ref the run was started on. That is the
-                default branch for `schedule`, and the chosen branch for
-                `workflow_dispatch`.
-            2.  Record `git rev-parse HEAD` as the job output `sha`.
-            3.  `setup-java` (repository-specific; 17 for cassandra-sidecar).
-            4.  Download the Mend CLI, as in the current workflow.
-            5.  Run `./mend dep --dir . --scope … --export-results mend-results.json --non-interactive`
-                with `GRADLE_OPTS=-Dorg.gradle.daemon=false` and the Mend
-                secrets, and `continue-on-error: true`. A missing or bad
-                report is caught by the plan stage, not by the exit code.
-            6.  Create the App token with `issues: write` and
-                `pull-requests: read`.
-            7.  Run the action with stage `plan`, mode
-                `inputs.mode || vars.VULN_BOT_MODE || 'dry-run'`, and
-                `--ref ${{ github.ref_name }}`.
-            8.  Upload `plan.json`.
-            9.  Upload the record with `if: always()`.
-    *   **Job `fix`**:
-        *   **Runs when:** `needs.scan-plan.outputs.has-fix-work == 'true'`.
-        *   **Settings:** `permissions: {}`, `timeout-minutes: 60`.
-        *   **Steps, in order:**
-            1.  Checkout of `needs.scan-plan.outputs.sha` with
-                `persist-credentials: false`.
-            2.  Repository-specific set-up for building and testing.
-                Caches may be restored (`actions/cache/restore`) but never
-                saved: `setup-java` runs without `cache:`, because its
-                post-step would save a cache bob could have changed.
-            3.  Download `plan.json`.
-            4.  Run the action with stage `fix`, `BOB_API_KEY` in its
-                environment, and no token.
-            5.  Upload the fix directory (patch, `result.json`, transcript)
-                and the record with `if: always()`.
-    *   **Job `publish`**:
-        *   **Runs when:** the fix job ran, with `if: always()`, and the fix
-            artifact exists.
-        *   **Settings:** `timeout-minutes: 15`.
-        *   **Steps, in order:**
-            1.  Create the App token with `contents: write`,
-                `pull-requests: write` and `issues: write`.
-            2.  Checkout of `sha` with the App token and
-                `persist-credentials: true`. The push needs it, and no
-                repository code runs in this job.
-            3.  Download `plan.json` and the fix artifact.
-            4.  Run the action with stage `publish`.
-            5.  Upload the record.
-    *   Every `uses:` is pinned by commit SHA.
-
-##### 40. `src/sources/fixtures/mend-small.json`, `mend-empty.json`, `mend-not-json.txt` (Create)
-
-*   **Type / Scope**: Test fixtures.
-*   **Proposed Changes**:
-    *   **`mend-small.json`** is cut from the sample report: three project
-        trees containing:
-        *   guava 33.4.8-jre (CVE-2026-102554, high);
-        *   jackson-databind 2.22.3 (CVE-2026-110879, critical, mixed fix
-            text);
-        *   asm 5.0.3, 9.1 and 9.6 (CVE-2026-110257, medium);
-        *   bcprov 1.86 (CVE-2026-97873, medium, empty fix).
-
-        Descriptions are shortened and runner paths kept. The full 9 MB
-        report is not committed.
-    *   **`mend-empty.json`** is `[]`.
-    *   **`mend-not-json.txt`** is a truncated file.
-
-##### 41. Tests (Create)
-
-*   **Type / Scope**: Unit and stage tests (`node:test`).
+*   **Type / Scope**: Stage and launcher tests.
 *   **Proposed Changes**:
 
     | Test file | What it covers |
     | --- | --- |
-    | `src/sources/mend.test.ts` | Merging by ID across trees; library dedupe; relative dependency files; fix available and not; not usable for missing, empty and non-JSON. |
-    | `src/core/markers.test.ts` | Round trips; damaged markers decode as `undefined`; status-block replace keeps human text; `branchName` is stable under ID order. |
-    | `src/core/planner.test.ts` | Table-driven, one case per row of the transition table and per fix-work rule. Includes threshold filtering, `onlyIds`, every mode, declined PRs, `not-fixed-after-merge`, a changed fix text, the retry label, a closed-by-human reopen, and an obsolete open PR noted. |
-    | `src/core/render.test.ts` | `Fixes` lines only for fixed IDs; bob's text made inert (mentions, HTML, links); title format. |
-    | `src/agent/result.test.ts` | Last JSON block wins; schema errors; claims outside the request; missing statuses. |
-    | `src/agent/acp/fix-step.test.ts` | With the fake agent: permission requests granted and logged; idle and session limits; cancel honoured; cancel ignored then group killed (the fake's child process is gone afterwards); the allowlisted environment (no `GITHUB_TOKEN` even if set in the parent); the correction round. |
-    | `src/stages/patch.test.ts` | New files included; ignored build output excluded; `.github/` refused; size limit; apply check. |
-    | `src/stages/plan.test.ts`, `src/stages/publish.test.ts` | With the GitHub fake and fixtures: `dry-run` writes nothing; a non-default `--ref` is forced to `dry-run`; an unusable scan writes nothing and exits 1; publish refuses bad results and records `refused`; adopts an existing PR; force-pushes only an orphan branch; removes the retry label. |
-    | `src/cli/launch.test.ts` | pi argument list; stdin closed; exit code passed through. |
-    | `src/workflow.test.ts` | Parses `workflows/vuln-bot.yml` and checks: top-level `permissions: {}`; the fix job has `permissions: {}`, `persist-credentials: false`, no secret except `BOB_API_KEY`, no `setup-java` `cache:` and no cache-saving step; no job requests `workflows`; every `uses:` is pinned by a 40-hex SHA; the App token in scan-plan is created after the Mend step. |
+    | `src/stages/publish.test.ts` | With the fetch fake and prepared fix directories, one case per row of the outcome table, including a missing fix directory. Also: each check refusing; a missing status for one ID; `dry-run` writes nothing, not even outcomes; adopting an open PR; force-pushing only this run's own branch when no PR exists; a rejected push recorded as `refused`; the commit identity; labels and reviewers; the retry label removed only for `retryLabelSeen`; the issue body re-read before writing. |
+    | `src/cli/launch.test.ts` | The argument list and environment; stdin closed; path options made absolute; exit code passed through. |
+    | `pi-vuln/command/command.test.ts` | Through the launcher, with the faux provider: a stage runs and sets the exit code; a thrown error gives a non-zero exit; `session_shutdown` aborts a running stage and its files are still written. |
+
+#### Repository `vuln-bot`: Phase 5
+
+##### 39. `action/action.yml` (Create)
+
+*   **Type / Scope**: Composite GitHub Action. It runs on the runner, not in a
+    container.
+*   **Proposed Changes**:
+    *   **Inputs:**
+        *   `stage`;
+        *   `token`;
+        *   `mode`, `ids`, `severity`;
+        *   `agent-dir`, `report`, `plan`, `fix-dir`;
+        *   `sha`, `on-default-branch`, `deadline`.
+    *   **Steps:**
+        1.  `actions/setup-node`, pinned by SHA (the current v4 release,
+            chosen at implementation), Node 22.
+        2.  `npm ci --ignore-scripts` in `${{ github.action_path }}/..`.
+        3.  From `${{ github.workspace }}`, run
+            `node "${{ github.action_path }}/../src/cli/main.ts" launch <stage>`
+            with these options:
+            *   `--checkout ${{ github.workspace }}`;
+            *   `--repo ${{ github.repository }}`;
+            *   `--runs-dir ${{ runner.temp }}/vuln-bot/runs`;
+            *   `--run-url`;
+            *   the inputs.
+
+            The token goes in as the environment variable `VULN_BOT_TOKEN`,
+            never as an argument.
+    *   **Outputs:** `has-fix-work`, `mode`, `ids`, all from `$GITHUB_OUTPUT`.
+
+##### 40. `workflows/vuln-bot.yml` (Create)
+
+*   **Type / Scope**: Reference workflow, copied into each target repository.
+*   **Proposed Changes**:
+    *   **Triggers:**
+        *   `schedule: cron "23 2 * * *"`;
+        *   `workflow_dispatch`, with inputs `mode` (`dry-run`, `issues` or
+            `full`; default `dry-run`) and `ids` (a string, optional).
+    *   **Workflow level:**
+        *   `permissions: {}`;
+        *   `concurrency: { group: vuln-bot, cancel-in-progress: false }`.
+            GitHub replaces a pending run with a newer one in the same group,
+            so a second manual dispatch waiting behind a running one replaces
+            the first.
+    *   **Action pins.** Every `uses:` is pinned by SHA:
+        *   `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1`;
+        *   `actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510` (v3.3.0);
+        *   `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9` (v7.0.2);
+        *   `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333` (v8.0.2);
+        *   the vuln-bot action at a commit SHA;
+        *   `setup-java` (or another toolchain action) pinned at its current
+            release SHA.
+
+        Every job runs on `ubuntu-24.04`.
+    *   **Job `scan-plan`:**
+        *   **When it runs:**
+            `if: github.event_name != 'schedule' || vars.VULN_BOT_MODE != ''`.
+        *   **Permissions:** `contents: read`, `issues: write`,
+            `pull-requests: read`.
+        *   **Settings:** `timeout-minutes: 30`.
+        *   **Outputs:**
+            *   `sha`, from a step;
+            *   `mode`, `ids` and `has-fix-work`, from the action.
+        *   **Steps:**
+            1.  `actions/checkout` of the run's ref.
+            2.  `sha=$(git rev-parse HEAD)` into `$GITHUB_OUTPUT`.
+            3.  The repository's toolchain set-up for Mend, if the Mend
+                workflow has one.
+            4.  The Mend scan steps, copied from the repository's Mend
+                workflow, with two changes: `--export-results`
+                `${{ runner.temp }}/vuln-bot/mend-results.json`, and no
+                `--update`.
+            5.  The vuln-bot action, `stage: plan`, with:
+                *   `token: ${{ github.token }}`;
+                *   `mode: ${{ inputs.mode || vars.VULN_BOT_MODE || 'dry-run' }}`;
+                *   `ids: ${{ inputs.ids }}`;
+                *   `severity: ${{ vars.VULN_BOT_SEVERITY || 'high' }}`;
+                *   `agent-dir: ${{ vars.VULN_BOT_AGENT_DIR }}`;
+                *   `report`;
+                *   `sha: ${{ steps.sha.outputs.sha }}`;
+                *   `on-default-branch: ${{ github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch }}`.
+            6.  Upload `plan.json` as the artifact `vuln-bot-plan`, kept for
+                7 days.
+            7.  Upload the record, with `if: always()`.
+    *   **Job `fix`:**
+        *   **Needs:** `scan-plan`.
+        *   **When it runs:**
+            `if: needs.scan-plan.outputs.has-fix-work == 'true'`.
+        *   **Permissions:** `contents: read`.
+        *   **Settings:** `timeout-minutes: 60`.
+        *   **Steps:**
+            1.  `date +%s` into the step output `start`.
+            2.  `actions/checkout` of `needs.scan-plan.outputs.sha`, with
+                `persist-credentials: false`.
+            3.  The repository's build set-up for bob: toolchain, test
+                prerequisites, and environment variables bob's builds need.
+            4.  Download `vuln-bot-plan` into `runner.temp`.
+            5.  The vuln-bot action, `stage: fix`, with:
+                *   `BOB_API_KEY` from secrets, in its environment;
+                *   `agent-dir`;
+                *   `plan`;
+                *   `fix-dir: ${{ runner.temp }}/vuln-bot/fix`;
+                *   `deadline: start + (60 − 3) × 60`.
+            6.  Upload the fix directory as `vuln-bot-fix` (7 days), and the
+                record, both with `if: always()`.
+    *   **Job `publish`:**
+        *   **Needs:** `[scan-plan, fix]`.
+        *   **When it runs:**
+            `if: !cancelled() && needs.scan-plan.outputs.has-fix-work == 'true'`.
+        *   **Permissions:** `contents: read`, `issues: read`,
+            `pull-requests: read`.
+        *   **Settings:** `timeout-minutes: 15`.
+        *   **Steps:**
+            1.  `create-github-app-token`, with `contents`, `pull-requests`
+                and `issues` write, only if the mode output is not `dry-run`.
+            2.  `actions/checkout` of `sha`. The token is the App token, or
+                `github.token` in `dry-run`. `persist-credentials: true`, so
+                the push can use the stored credentials. No repository code
+                runs in this job.
+            3.  Download `vuln-bot-plan`, and `vuln-bot-fix` with
+                `continue-on-error: true`, since it may not exist.
+            4.  The vuln-bot action, `stage: publish`, with:
+                *   `token`;
+                *   `mode`, `ids` and `sha` from `needs.scan-plan.outputs`;
+                *   `plan`;
+                *   `fix-dir`;
+                *   `agent-dir`.
+            5.  Upload the record.
+
+##### 41. `src/workflow.test.ts` (Create)
+
+*   **Type / Scope**: Static check of the reference workflow.
+*   **Proposed Changes**: Based on review-bot's `src/ci/workflow.test.ts`. It
+    parses `workflows/vuln-bot.yml` with `yaml` and checks:
+    *   the top-level `permissions: {}`;
+    *   each job's permissions exactly as in item 40;
+    *   that no job requests `workflows`;
+    *   that `create-github-app-token` appears only in `publish`;
+    *   that the fix job holds no secret except `BOB_API_KEY`, and checks out
+        with `persist-credentials: false`;
+    *   that every `uses:` is pinned by a 40-character hex SHA;
+    *   the scan-plan `if:` and the publish `if:`;
+    *   that the plan step's `with:` block contains every input in item 40.
+
+##### 42. `README.md` (Create)
+
+*   **Type / Scope**: Overview.
+*   **Proposed Changes**: A summary of what vuln-bot does, with links to the
+    design and to `docs/installing.md`.
+
+##### 43. `docs/installing.md` (Create)
+
+*   **Type / Scope**: Operator guide.
+*   **Proposed Changes**:
+    *   **The GitHub App:**
+        *   permissions: `contents`, `pull-requests` and `issues` write; never
+            `workflows`;
+        *   installed on the target repository;
+        *   if the vuln-bot repository is private, its "Actions access"
+            setting must allow the target repository.
+    *   **Secrets:** `VULN_BOT_APP_PRIVATE_KEY` and `BOB_API_KEY`, plus the
+        repository's existing Mend secrets.
+    *   **Variables:**
+
+        | Variable | Purpose | Default |
+        | --- | --- | --- |
+        | `VULN_BOT_APP_ID` | The App's ID | required |
+        | `VULN_BOT_MODE` | The mode for scheduled runs; unset means scheduled runs skip | unset |
+        | `VULN_BOT_SEVERITY` | The lowest severity that gets an issue | `high` |
+        | `VULN_BOT_AGENT_DIR` | The repository's agent directory, merged over the default | none |
+
+    *   **Copying the workflow:** copy `workflows/vuln-bot.yml`, then:
+        *   set the action SHA;
+        *   copy the Mend steps from the repository's Mend workflow;
+        *   add the build set-up bob needs to the fix job.
+
+        Files created by that set-up must be outside the checkout or covered by
+        `.gitignore`.
+    *   **Rollout and rollback,** as in Non-Functional Requirements.
+    *   **Keep the repository's own Mend workflow.** It is the check that runs
+        on bot PRs (U-10).
 
 #### Repository `riptano/cassandra-sidecar`
 
-##### 42. `.github/workflows/vuln-bot.yml` (Create)
+##### 44. `.github/workflows/vuln-bot.yml` (Create)
 
 *   **Type / Scope**: The installed workflow.
-*   **Proposed Changes**:
-    *   A copy of `workflows/vuln-bot.yml`, with the action SHA set.
-    *   `setup-java` set to Temurin 17 in scan-plan and fix, matching
-        `ci.yml`.
-    *   The fix job's set-up also provides the Cassandra dtest jar that unit
-        tests need. Per cassandra-sidecar's `AGENTS.md`, `./gradlew test`
-        needs one jar in `dtest-jars/`, named by `DTEST_JAR`. The fix job:
-        *   sets `CASSANDRA_REVISION`, `CASSANDRA_DEP_DIR` and `DTEST_JAR` to
-            the values in `ci.yml`;
-        *   restores `ci.yml`'s `dtest-jars/` cache with
-            `actions/cache/restore`, under the same key;
-        *   on a miss, builds the jar with `ci.yml`'s steps (checkout of
-            Cassandra at `CASSANDRA_REVISION`, `ant`, and
-            `scripts/build-shaded-dtest-jar-local.sh`).
+*   **Proposed Changes**: A copy of `workflows/vuln-bot.yml`, with:
+    *   the action SHA set;
+    *   the Mend steps copied from `mend-vuln-scan.yaml`;
+    *   `setup-java` Temurin 17 in scan-plan and fix, matching `ci.yml`;
+    *   the repository's own set-up for bob's unit tests in the fix job. The
+        dtest jar that `AGENTS.md` describes is the repository's concern, not
+        vuln-bot's.
 
-        Without this, bob spends its session time building the jar.
-    *   The agent directory sets `commitPrefix` to match the repository's
-        commit convention, if the maintainers want one other than
-        `chore(deps):`.
-    *   The Mend scope built the same way as `mend-vuln-scan.yaml`, but with
-        `VULN_BOT_MEND_PROJECT`.
-
-##### 43. `.github/dependabot.yml` (Modify)
+##### 45. `.github/dependabot.yml` (Modify)
 
 *   **Type / Scope**: Dependabot configuration.
 *   **Proposed Changes**: Remove the `gradle` entry and keep
-    `github-actions`. Done only at the last rollout step, after `full` mode
-    works.
+    `github-actions`. This is rollout step 4.
 
-`.github/workflows/mend-vuln-scan.yaml` stays as it is. It runs on bot PRs
-and is the check that a fix worked (U-10).
+`.github/workflows/mend-vuln-scan.yaml` stays as it is. On bot PRs it checks
+that the fixed IDs no longer appear in a scan of the PR branch (U-10). The
+repository's CI checks that the build and tests pass.
 
 ### Verification Plan
 
-*   **Compilation/Build**: No build step. `npm run typecheck` must pass.
-*   **Unit Tests**: `npm test` must pass with no network access. Every row of
-    the planner's transition table has a test.
-*   **Static Analysis & Linting**: `tsc` in strict mode, as configured.
-    `src/workflow.test.ts` is the workflow's static check.
-*   **Test Coverage Requirement**: Every planner rule, every attempt outcome,
-    every mode, and every publish check has at least one test. Line coverage
-    is not measured.
-*   **E2E/Integration**: On cassandra-sidecar, by `workflow_dispatch`:
-    1.  `dry-run`: the summary lists the current High and Critical IDs, and
-        no issue changes.
-    2.  `issues`: one issue per ID, labels created. A second run changes
-        nothing.
-    3.  `full` with `ids` set to one fixable ID: one PR with one `Fixes #N`.
-        The PR's Mend and CI runs start. The record shows how bob's session
-        ended.
-    4.  Close that PR without merging, then dispatch again: the issue shows
-        `declined`, and no new PR.
-    5.  Add `vuln-bot/retry-update` and dispatch: a new attempt, and the label
-        is removed.
-    6.  For a known case: dispatch on a branch at the parent of `88e88afa`,
-        which the plan stage forces to `dry-run`, limited to the jackson and
-        guava IDs. The patch artifact moves jackson-databind to 2.22.4 and
-        guava to 33.7.2-jre or later, and nothing changes on GitHub.
+*   **Compilation/Build**: There is no build step. `npm run typecheck` must
+    pass.
+*   **Unit Tests**: `npm test` must pass with no network access.
+*   **Static Analysis & Linting**:
+    *   `tsc`, in strict mode as configured;
+    *   `src/workflow.test.ts`, the static check of the workflow;
+    *   `src/imports.test.ts`, the check on module imports.
+*   **Test Coverage Requirement**: Every row of the planner's rules table,
+    every row of the outcome table, every mode, every publish check and every
+    `endedBy` value has at least one test. Line coverage is not measured.
+*   **E2E/Integration**: Run on cassandra-sidecar with `workflow_dispatch`:
+    1.  **`dry-run`.** The summary lists the current `high` and `critical` IDs
+        from the Mend report, and no issue changes.
+    2.  **`issues`.** One issue per ID, and the labels are created. A second
+        `issues` run changes nothing.
+    3.  **`full`, with `ids` set to one fixable ID.**
+        *   One PR, with one `Fixes #N`.
+        *   The PR's Mend run and CI start.
+        *   `session.json` shows how bob's session ended.
+    4.  **Close that PR without merging, then dispatch `full` again.** The
+        issue shows `declined`, and no new PR is opened.
+    5.  **Add `vuln-bot/retry-update`, then dispatch `full`.** A new attempt
+        runs, and the label is removed.
+    6.  **Known fix from commit `88e88afa`.**
+        *   Commit the workflow file onto a branch at the parent of `88e88afa`.
+        *   Dispatch on that branch. The run is forced to `dry-run`.
+        *   The run is limited to CVE-2026-110879 and CVE-2026-102554, after
+            confirming in the summary that that tree reports both.
+        *   The patch artifact moves jackson-databind to 2.22.4 and guava to
+            33.7.2-jre or later.
+        *   Nothing changes on GitHub.
 
-    The scheduled runs then track G-4: the share of IDs from merged bot PRs
-    that are gone at the next usable scan.
+    After rollout, a maintainer computes G-4 from the issue and PR markers, as
+    G-4 defines.
+
+--------------------------------------------------------------------------------
+
+<!-- Provenance: Indicates initial structural drafting via EGM. -->
+
+*Drafted with EGM*

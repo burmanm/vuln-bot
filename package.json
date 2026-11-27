@@ -1,0 +1,29 @@
+{
+  "name": "vuln-bot",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Tracks Mend vulnerabilities as GitHub issues and opens fix PRs with an ACP agent. Design: docs/designs/vuln-bot.md",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "vuln-bot": "src/cli/main.ts"
+  },
+  "scripts": {
+    "vuln-bot": "node src/cli/main.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"src/**/*.test.ts\" \"pi-vuln/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.5.2",
+    "@earendil-works/pi-coding-agent": "1.5.2",
+    "@ibm/bob": "2.1.0",
+    "typebox": "1.3.27"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "typescript": "7.0.2",
+    "yaml": "2.9.0"
+  }
+}

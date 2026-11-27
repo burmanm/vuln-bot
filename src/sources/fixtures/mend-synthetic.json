@@ -1,0 +1,100 @@
+[
+  {
+    "name": "app-1.0",
+    "dependencyFile": "/work/repo/build.gradle",
+    "sha1": "",
+    "children": [
+      {
+        "name": "nofix-1.0.jar",
+        "dependencyFile": "/work/repo/app/build.gradle",
+        "sha1": "1111111111111111111111111111111111111111",
+        "vulnerabilities": [
+          {
+            "name": "cve-2099-0001",
+            "severity": "high",
+            "score": 7.0,
+            "url": "https://example.test/CVE-2099-0001",
+            "description": "No fix yet.",
+            "publishDate": "2099-01-01",
+            "topFix": { "type": "", "fixResolution": "", "url": "" }
+          }
+        ]
+      },
+      {
+        "name": "replaced-2.0.jar",
+        "dependencyFile": "/work/repo/app/build.gradle",
+        "sha1": "2222222222222222222222222222222222222222",
+        "vulnerabilities": [
+          {
+            "name": "CVE-2099-0002",
+            "severity": "high",
+            "score": 7.5,
+            "url": "https://example.test/CVE-2099-0002",
+            "description": "Replace the package.",
+            "publishDate": "2099-01-02",
+            "topFix": { "type": "REPLACE_PACKAGE", "fixResolution": "org.example:other:1.0", "url": "https://example.test/replace" },
+            "fixResolutionText": "Replace package"
+          }
+        ]
+      },
+      {
+        "name": "lib-1.0.jar",
+        "dependencyFile": "/work/repo/app/build.gradle",
+        "sha1": "3333333333333333333333333333333333333333",
+        "vulnerabilities": [
+          {
+            "name": "CVE-2099-0003",
+            "severity": "medium",
+            "score": 5.0,
+            "url": "https://example.test/CVE-2099-0003",
+            "description": "Lower entry.",
+            "publishDate": "2099-01-03",
+            "topFix": { "type": "UPGRADE_VERSION", "fixResolution": "org.example:lib:2.0, org.example:lib:1.5", "url": "https://example.test/fix-b" },
+            "vulnerabilityScoring": [{ "score": 9.9, "severity": "CRITICAL", "type": "CVSS_3" }]
+          }
+        ],
+        "children": [
+          {
+            "name": "lib-1.1.jar",
+            "dependencyFile": "/elsewhere/build.gradle",
+            "sha1": "4444444444444444444444444444444444444444",
+            "vulnerabilities": [
+              {
+                "name": "CVE-2099-0003",
+                "severity": "high",
+                "score": 7.1,
+                "url": "https://example.test/CVE-2099-0003",
+                "description": "Higher entry.",
+                "publishDate": "2099-01-03",
+                "topFix": { "type": "UPGRADE_VERSION", "fixResolution": "org.example:lib:1.5,org.example:lib:2.0", "url": "https://example.test/fix-a" }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "other-1.0",
+    "dependencyFile": "/work/repo/other/build.gradle",
+    "sha1": "",
+    "children": [
+      {
+        "name": "lib-1.0.jar",
+        "dependencyFile": "/work/repo/other/build.gradle",
+        "sha1": "3333333333333333333333333333333333333333",
+        "vulnerabilities": [
+          {
+            "name": "CVE-2099-0003",
+            "severity": "medium",
+            "score": 5.0,
+            "url": "https://example.test/CVE-2099-0003",
+            "description": "Lower entry.",
+            "publishDate": "2099-01-03",
+            "topFix": { "type": "UPGRADE_VERSION", "fixResolution": "org.example:lib:2.0,org.example:lib:1.5", "url": "https://example.test/fix-b" }
+          }
+        ]
+      }
+    ]
+  }
+]

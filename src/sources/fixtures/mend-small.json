@@ -1,0 +1,224 @@
+[
+  {
+    "name": "server-1.0",
+    "dependencyFile": "/home/runner/work/cassandra-sidecar/cassandra-sidecar/server/build.gradle",
+    "sha1": "",
+    "children": [
+      {
+        "name": "vertx-core-4.5.1.jar",
+        "dependencyFile": "/home/runner/work/cassandra-sidecar/cassandra-sidecar/server/build.gradle",
+        "sha1": "0000000000000000000000000000000000000001",
+        "children": [
+          {
+            "name": "guava-33.4.8-jre.jar",
+            "dependencyFile": "/home/runner/work/cassandra-sidecar/cassandra-sidecar/server/build.gradle",
+            "sha1": "e70a3268e6cd3e7d458aa15787ce6811c34e96ae",
+            "vulnerabilities": [
+              {
+                "name": "CVE-2026-102554",
+                "type": "CVE",
+                "severity": "high",
+                "score": 7.5,
+                "publishDate": "2026-10-09",
+                "url": "https://www.mend.io/vulnerability-database/CVE-2026-102554",
+                "description": "Allocation of resources without limits or throttling (CWE-770) during Java object deserialization in Google Guava versions 4.0 through 33.7.1 allows an …",
+                "topFix": {
+                  "vulnerability": "CVE-2026-102554",
+                  "type": "UPGRADE_VERSION",
+                  "origin": "WHITESOURCE_EXPERT",
+                  "url": "https://github.com/google/guava/commit/b931fe9d6d5cf00bc55714ad3308d086f71850fe",
+                  "fixResolution": "https://github.com/google/guava.git - v33.7.2,com.google.guava:guava:33.7.2",
+                  "message": "Upgrade to version"
+                },
+                "fixResolutionText": "Upgrade to version https://github.com/google/guava.git - v33.7.2,com.google.guava:guava:33.7.2",
+                "vulnerabilityScoring": [
+                  {
+                    "score": 7.5,
+                    "severity": "HIGH",
+                    "type": "CVSS_3"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "jackson-databind-2.22.3.jar",
+            "dependencyFile": "/home/runner/work/cassandra-sidecar/cassandra-sidecar/server/build.gradle",
+            "sha1": "d0d4b2cdb0a1440ac02178fc2ff01dfb05cd06a8",
+            "vulnerabilities": [
+              {
+                "name": "CVE-2026-110879",
+                "type": "CVE",
+                "severity": "critical",
+                "score": 9.8,
+                "publishDate": "2026-10-20",
+                "url": "https://www.mend.io/vulnerability-database/CVE-2026-110879",
+                "description": "Summary Jackson checks the outer class in a class-name type ID but accepts attacker-selected classes inside its generic arguments even when they violate the …",
+                "topFix": {
+                  "vulnerability": "CVE-2026-110879",
+                  "type": "UPGRADE_VERSION",
+                  "origin": "WHITESOURCE_EXPERT",
+                  "url": "https://github.com/FasterXML/jackson-databind/commit/9e7c79ca2731d5c95e3d505110427435c02d9868",
+                  "fixResolution": "tools.jackson.core:jackson-databind:3.1.8,https://github.com/FasterXML/jackson-databind.git - jackson-databind-2.22.4,https://github.com/FasterXML/jackson-databind.git - jackson-databind-3.1.8,tools.jackson.core:jackson-databind:3.2.4,https://github.com/FasterXML/jackson-databind.git - jackson-databind-2.21.8,com.fasterxml.jackson.core:jackson-databind:2.18.12,https://github.com/FasterXML/jackson-databind.git - jackson-databind-3.2.4,com.fasterxml.jackson.core:jackson-databind:2.21.8,com.fasterxml.jackson.core:jackson-databind:2.22.4,https://github.com/FasterXML/jackson-databind.git - jackson-databind-2.18.12",
+                  "message": "Upgrade to version"
+                },
+                "fixResolutionText": "Upgrade to version tools.jackson.core:jackson-databind:3.1.8,https://github.com/FasterXML/jackson-databind.git - jackson-databind-2.22.4,https://github.com/FasterXML/jackson-databind.git - jackson-databind-3.1.8,tools.jackson.core:jackson-databind:3.2.4,https://github.com/FasterXML/jackson-databind.git - jackson-databind-2.21.8,com.fasterxml.jackson.core:jackson-databind:2.18.12,https://github.com/FasterXML/jackson-databind.git - jackson-databind-3.2.4,com.fasterxml.jackson.core:jackson-databind:2.21.8,com.fasterxml.jackson.core:jackson-databind:2.22.4,https://github.com/FasterXML/jackson-databind.git - jackson-databind-2.18.12",
+                "vulnerabilityScoring": [
+                  {
+                    "score": 9.3,
+                    "severity": "CRITICAL",
+                    "type": "CVSS_4"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "client-1.0",
+    "dependencyFile": "/home/runner/work/cassandra-sidecar/cassandra-sidecar/client/build.gradle",
+    "sha1": "",
+    "children": [
+      {
+        "name": "guava-33.4.8-jre.jar",
+        "dependencyFile": "/home/runner/work/cassandra-sidecar/cassandra-sidecar/client/build.gradle",
+        "sha1": "e70a3268e6cd3e7d458aa15787ce6811c34e96ae",
+        "vulnerabilities": [
+          {
+            "name": "CVE-2026-102554",
+            "type": "CVE",
+            "severity": "high",
+            "score": 7.5,
+            "publishDate": "2026-10-09",
+            "url": "https://www.mend.io/vulnerability-database/CVE-2026-102554",
+            "description": "Allocation of resources without limits or throttling (CWE-770) during Java object deserialization in Google Guava versions 4.0 through 33.7.1 allows an …",
+            "topFix": {
+              "vulnerability": "CVE-2026-102554",
+              "type": "UPGRADE_VERSION",
+              "origin": "WHITESOURCE_EXPERT",
+              "url": "https://github.com/google/guava/commit/b931fe9d6d5cf00bc55714ad3308d086f71850fe",
+              "fixResolution": "https://github.com/google/guava.git - v33.7.2,com.google.guava:guava:33.7.2",
+              "message": "Upgrade to version"
+            },
+            "fixResolutionText": "Upgrade to version https://github.com/google/guava.git - v33.7.2,com.google.guava:guava:33.7.2",
+            "vulnerabilityScoring": [
+              {
+                "score": 7.5,
+                "severity": "HIGH",
+                "type": "CVSS_3"
+              }
+            ]
+          }
+        ],
+        "children": [
+          {
+            "name": "jackson-databind-2.22.3.jar",
+            "dependencyFile": "/home/runner/work/cassandra-sidecar/cassandra-sidecar/client/build.gradle",
+            "sha1": "d0d4b2cdb0a1440ac02178fc2ff01dfb05cd06a8",
+            "vulnerabilities": [
+              {
+                "name": "CVE-2026-110879",
+                "type": "CVE",
+                "severity": "critical",
+                "score": 9.8,
+                "publishDate": "2026-10-20",
+                "url": "https://www.mend.io/vulnerability-database/CVE-2026-110879",
+                "description": "Summary Jackson checks the outer class in a class-name type ID but accepts attacker-selected classes inside its generic arguments even when they violate the …",
+                "topFix": {
+                  "vulnerability": "CVE-2026-110879",
+                  "type": "UPGRADE_VERSION",
+                  "origin": "WHITESOURCE_EXPERT",
+                  "url": "https://github.com/FasterXML/jackson-databind/commit/9e7c79ca2731d5c95e3d505110427435c02d9868",
+                  "fixResolution": "tools.jackson.core:jackson-databind:3.1.8,https://github.com/FasterXML/jackson-databind.git - jackson-databind-2.22.4,https://github.com/FasterXML/jackson-databind.git - jackson-databind-3.1.8,tools.jackson.core:jackson-databind:3.2.4,https://github.com/FasterXML/jackson-databind.git - jackson-databind-2.21.8,com.fasterxml.jackson.core:jackson-databind:2.18.12,https://github.com/FasterXML/jackson-databind.git - jackson-databind-3.2.4,com.fasterxml.jackson.core:jackson-databind:2.21.8,com.fasterxml.jackson.core:jackson-databind:2.22.4,https://github.com/FasterXML/jackson-databind.git - jackson-databind-2.18.12",
+                  "message": "Upgrade to version"
+                },
+                "fixResolutionText": "Upgrade to version tools.jackson.core:jackson-databind:3.1.8,https://github.com/FasterXML/jackson-databind.git - jackson-databind-2.22.4,https://github.com/FasterXML/jackson-databind.git - jackson-databind-3.1.8,tools.jackson.core:jackson-databind:3.2.4,https://github.com/FasterXML/jackson-databind.git - jackson-databind-2.21.8,com.fasterxml.jackson.core:jackson-databind:2.18.12,https://github.com/FasterXML/jackson-databind.git - jackson-databind-3.2.4,com.fasterxml.jackson.core:jackson-databind:2.21.8,com.fasterxml.jackson.core:jackson-databind:2.22.4,https://github.com/FasterXML/jackson-databind.git - jackson-databind-2.18.12",
+                "vulnerabilityScoring": [
+                  {
+                    "score": 9.3,
+                    "severity": "CRITICAL",
+                    "type": "CVSS_4"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "integration-framework-0.5-SNAPSHOT",
+    "dependencyFile": "/home/runner/work/cassandra-sidecar/cassandra-sidecar/integration-framework/build.gradle",
+    "sha1": "",
+    "children": [
+      {
+        "name": "asm-5.0.3.jar",
+        "dependencyFile": "/home/runner/work/cassandra-sidecar/cassandra-sidecar/integration-framework/build.gradle",
+        "sha1": "dcc2193db20e19e1feca8b1240dbbc4e190824fa",
+        "vulnerabilities": [
+          {
+            "name": "CVE-2026-110257",
+            "type": "CVE",
+            "severity": "medium",
+            "score": 5.5,
+            "publishDate": "2026-10-14",
+            "url": "https://www.mend.io/vulnerability-database/CVE-2026-110257",
+            "description": "OW2 ASM 5.0 before 9.11 contains an excessive memory allocation vulnerability in ClassReader.readBootstrapMethodsAttribute() that sizes an int array from …",
+            "topFix": {
+              "vulnerability": "CVE-2026-110257",
+              "type": "UPGRADE_VERSION",
+              "origin": "WHITESOURCE_EXPERT",
+              "url": "https://gitlab.ow2.org/asm/asm/-/commit/eb5fa95bb0670eaec2ecf9b8a3a501b48e5a967c",
+              "fixResolution": "org.ow2.asm:asm:9.11,https://gitlab.ow2.org/asm/asm.git - ASM_9_11",
+              "message": "Upgrade to version"
+            },
+            "fixResolutionText": "Upgrade to version org.ow2.asm:asm:9.11,https://gitlab.ow2.org/asm/asm.git - ASM_9_11",
+            "vulnerabilityScoring": [
+              {
+                "score": 5.5,
+                "severity": "MEDIUM",
+                "type": "CVSS_3"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "bcprov-jdk18on-1.86.jar",
+        "dependencyFile": "/home/runner/work/cassandra-sidecar/cassandra-sidecar/test-common/build.gradle",
+        "sha1": "830c8467bed8e4c1148262386b09fc42aedcf262",
+        "vulnerabilities": [
+          {
+            "name": "CVE-2026-97873",
+            "type": "CVE",
+            "severity": "medium",
+            "score": 4.3,
+            "publishDate": "2026-10-03",
+            "url": "https://www.mend.io/vulnerability-database/CVE-2026-97873",
+            "description": "In Bouncy Castle for Java , the raw JCA provider's legacy PBES1 (PKCS#5 scheme 1) and PKCS#12 PBE families ran their password-based key derivation with an …",
+            "topFix": {
+              "vulnerability": "",
+              "type": "",
+              "origin": "",
+              "url": "",
+              "fixResolution": "",
+              "message": ""
+            },
+            "fixResolutionText": "",
+            "vulnerabilityScoring": [
+              {
+                "score": 5.3,
+                "severity": "MEDIUM",
+                "type": "CVSS_4"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

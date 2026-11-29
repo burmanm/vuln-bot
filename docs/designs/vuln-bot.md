@@ -992,37 +992,62 @@ returns a Scan result. Neither change touches the planner or the publisher.
 *   **Reason for Rejection**: pi is the controller from the first version
     (U-20), for consistency with review-bot and for the later work.
 
-#### Alternative S: The Renovate CLI makes the version changes, and bob takes only the ones that fail the build
+#### Alternative S: Renovate makes the version changes, a second Mend scan checks them, and bob takes what is left
 
 *   **Pros**:
-    *   Renovate's Gradle manager already finds where versions are set, so
-        simple bumps would need no model.
-    *   The issues, `plan.json` and the `Fixes #N` lines would not change. The
-        publish stage sees only a patch and `result.json`, whoever wrote them.
-*   **Cons**:
+    *   A deterministic tool does the common case. Work a deterministic tool
+        can do should not go to the agent, whatever the cost difference. bob
+        runs only for what Renovate cannot fix, or when Renovate's change
+        breaks the build.
+    *   No code of ours chooses versions. Renovate tries the update, and the
+        second Mend scan decides whether it worked. This answers the objection
+        to Alternative C: Mend's fix text never has to be parsed.
+    *   The issues, `plan.json` and the `Fixes #N` lines do not change. The
+        publish stage sees only a patch and `result.json`. Plain code writes
+        the `result.json` entries for the IDs the second scan no longer
+        reports.
+    *   Renovate also supports Go modules, so the same step serves the Go
+        repositories.
+*   **How it would run**:
+    1.  Renovate, pinned by hash, limited to the libraries of the fix-work IDs,
+        patch updates first. Renovate changes only versions that are already
+        declared. For a transitive library with no pin, the target is its
+        parent in Mend's tree: guava comes in through `vertx-core`.
+    2.  The build and the unit tests.
+    3.  A second Mend scan.
+    4.  bob gets the IDs the second scan still reports, and any failed build.
+        It starts from Renovate's changes and the build log, so a breaking API
+        change is its to fix.
+*   **Changes the design would need**:
     *   Renovate cannot change a local checkout. Its `local` platform supports
         only `dryRun=extract` and `dryRun=lookup`, and creates no branches.
-        Writing files needs a real platform, so a write token would have to sit
-        in the job that runs repository code. This breaks G-5 and R-1. Letting
-        Renovate open its own PRs instead skips the publish checks, and those
-        PRs carry no `Fixes #N` lines.
-    *   Renovate does not read Mend (Alternative B). Plain code would have to
-        turn Mend's fix text into a version rule for each ID, which is
-        Alternative C.
-    *   Renovate changes only versions that are already declared. It cannot
-        add a constraint for a transitive library. In the sample report, guava
-        and jackson-databind both come in through other libraries, so they
-        would go to bob anyway.
-    *   Renovate does not build or test. Knowing that an update failed needs a
-        build in the fix job, and building and testing is most of bob's work
-        already.
-    *   It adds a large dependency and a second fix path to test.
-*   **Reason for Rejection**: At the launch threshold it saves bob only the
-    version choice and a one-line edit, for about two IDs a run, and the only
-    way it can write files breaks R-1. A variant that fits is listed under
-    Future Improvements: Renovate in `extract` or `lookup` mode in the fix job,
-    needing no token, with its report added to bob's prompt as hints. bob
-    still makes the change and runs the build.
+        There are two ways around this:
+        *   Renovate pushes a branch with a token that can write contents.
+            G-5 and R-1 keep write tokens in the publish job to contain bob. A
+            deterministic tool pinned by hash can hold one, as long as the step
+            that holds it runs no repository code. Renovate's lockfile and
+            wrapper updates run `gradlew`, so they are turned off in that step.
+        *   Renovate writes its report (`reportType=file`), and plain code makes
+            the edit at the position the report gives. Whether the report
+            carries positions on the `local` platform is unchecked, and the
+            format is marked experimental.
+    *   The build, the tests and the second scan run with a read-only token, as
+        the fix job does now. They run repository code and dependency versions
+        that were just downloaded.
+    *   The second scan needs the Mend secrets in the fix job. They go in the
+        Mend step's environment only, never in bob's step. This revises U-10.
+*   **Cons**:
+    *   Every fix run pays for Renovate, a build, the tests and a second scan
+        before bob starts. When Renovate cannot fix an ID, the run takes longer
+        than it does now.
+    *   Bumping a parent to fix a transitive library is a larger change than
+        pinning the library, which the smallest-change policy prefers. Both
+        High and Critical findings in the sample report are transitive.
+    *   A second fix path to test.
+*   **Reason for Deferral**: Not rejected. It is to be investigated after
+    launch, starting with Renovate in lookup mode on cassandra-sidecar: does it
+    find where guava and jackson-databind are set, and does its report give
+    positions plain code can edit?
 
 ### Design choices
 
@@ -1230,11 +1255,10 @@ returns a Scan result. Neither change touches the planner or the publisher.
 *   **Lower the severity threshold to Medium.** This brings in the asm
     alignment case, and makes one bob session per library group (Alternative O)
     worth revisiting.
-*   **Renovate lookups as prompt hints** (Alternative S). Run Renovate with
-    `platform=local` in the fix job and add where each library is declared,
-    and its newer versions, to bob's prompt. Worth trying once the threshold
-    is lowered, if G-4 or bob's session times show bob struggling with simple
-    bumps. Renovate's report format is experimental and has not been checked.
+*   **Renovate before bob** (Alternative S). Renovate makes the version
+    changes, the build, the tests and a second Mend scan check them, and bob
+    gets only what is left. The first step is running Renovate in lookup mode
+    on cassandra-sidecar.
 *   **Go repositories,** then more Gradle repositories.
 *   **More inputs:** PSIRT cases and security advisories, as new finding
     sources.

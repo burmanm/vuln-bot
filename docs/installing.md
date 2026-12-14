@@ -30,7 +30,7 @@ Variables:
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `VULN_BOT_APP_ID` | The App's ID | required |
+| `VULN_BOT_APP_CLIENT_ID` | The App's client ID (`create-github-app-token` no longer takes the App ID) | required |
 | `VULN_BOT_MODE` | The mode of scheduled runs: `dry-run`, `issues` or `full`. Unset, scheduled runs skip | unset |
 | `VULN_BOT_SEVERITY` | The lowest severity that gets an issue | `high` |
 | `VULN_BOT_AGENT_DIR` | The repository's agent directory, merged over vuln-bot's default | none |

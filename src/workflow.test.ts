@@ -83,6 +83,9 @@ test("the App token: only in publish, with contents, pull-requests and issues wr
   const [app] = stepUsing(job("publish"), "actions/create-github-app-token@");
   assert.ok(app);
   assert.equal(app.if, "needs.scan-plan.outputs.mode != 'dry-run'");
+  // app-id is deprecated in create-github-app-token; the App is named by its client ID.
+  assert.equal(app.with?.["client-id"], "${{ vars.VULN_BOT_APP_CLIENT_ID }}");
+  assert.equal(app.with?.["app-id"], undefined);
   const perms = Object.entries(app.with ?? {}).filter(([k]) => k.startsWith("permission-"));
   assert.deepEqual(Object.fromEntries(perms), { "permission-contents": "write", "permission-pull-requests": "write", "permission-issues": "write" });
   assert.ok(!/VULN_BOT_APP_PRIVATE_KEY/.test(stringify(job("scan-plan"))) && !/VULN_BOT_APP_PRIVATE_KEY/.test(stringify(job("fix"))));

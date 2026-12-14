@@ -1966,7 +1966,7 @@ Each phase ends with `npm run typecheck` and `npm test` passing.
             the first.
     *   **Action pins.** Every `uses:` is pinned by SHA:
         *   `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1`;
-        *   `actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510` (v3.3.0);
+        *   `actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc` (v3.4.0);
         *   `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9` (v7.0.2);
         *   `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333` (v8.0.2);
         *   the vuln-bot action at a commit SHA;
@@ -2033,8 +2033,9 @@ Each phase ends with `npm run typecheck` and `npm test` passing.
             `pull-requests: read`.
         *   **Settings:** `timeout-minutes: 15`.
         *   **Steps:**
-            1.  `create-github-app-token`, with `contents`, `pull-requests`
-                and `issues` write, only if the mode output is not `dry-run`.
+            1.  `create-github-app-token`, with the App's `client-id`,
+                `contents`, `pull-requests` and `issues` write, only if the
+                mode output is not `dry-run`.
             2.  `actions/checkout` of `sha`. The token is the App token, or
                 `github.token` in `dry-run`. `persist-credentials: true`, so
                 the push can use the stored credentials. No repository code
@@ -2086,7 +2087,7 @@ Each phase ends with `npm run typecheck` and `npm test` passing.
 
         | Variable | Purpose | Default |
         | --- | --- | --- |
-        | `VULN_BOT_APP_ID` | The App's ID | required |
+        | `VULN_BOT_APP_CLIENT_ID` | The App's client ID (`create-github-app-token` no longer takes the App ID) | required |
         | `VULN_BOT_MODE` | The mode for scheduled runs; unset means scheduled runs skip | unset |
         | `VULN_BOT_SEVERITY` | The lowest severity that gets an issue | `high` |
         | `VULN_BOT_AGENT_DIR` | The repository's agent directory, merged over the default | none |

@@ -115,6 +115,14 @@ describe("the rules table", () => {
     assert.match(up.body ?? "", /g:a:3\.0/);
   });
 
+  test("in scan, issue open: nothing when only Mend's dependency files changed", () => {
+    // Mend attributes a library to different build files from one scan of the same commit to the next.
+    const f = finding("CVE-1");
+    const i = issue("CVE-1", { f });
+    const moved = { ...f, libraries: [{ ...f.libraries[0]!, dependencyFiles: ["server/build.gradle", "test-common/build.gradle"] }] };
+    assert.deepEqual(kinds(run([moved], [i])), []);
+  });
+
   test("text outside the status block is never changed", () => {
     const f = finding("CVE-1");
     const base = issueBody(f, { v: 1, id: "CVE-1" }, { kind: "fixable" });

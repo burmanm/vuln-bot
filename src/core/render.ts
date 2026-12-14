@@ -63,9 +63,14 @@ function statusLine(s: IssueStatus): string {
   }
 }
 
-/** The bot-owned part of the issue body, without its delimiters. */
+/**
+ * The bot-owned part of the issue body, without its delimiters. It lists the
+ * libraries but not their dependency files: Mend attributes a library to a
+ * different set of build files from one scan of the same commit to the next,
+ * and every difference here rewrites the issue (item 9).
+ */
 export function statusBlock(f: Finding, status: IssueStatus): string {
-  const rows = f.libraries.map((l) => `| ${cell(l.file)} | ${l.dependencyFiles.length === 0 ? "" : l.dependencyFiles.map((d) => cell(d)).join(", ")} |`);
+  const rows = f.libraries.map((l) => `| ${cell(l.file)} |`);
   return [
     "### Status",
     "",
@@ -74,8 +79,8 @@ export function statusBlock(f: Finding, status: IssueStatus): string {
     `- **Fix:** ${f.fix.available ? codeSpan(f.fix.text) : "none listed"}${f.fix.available && f.fix.url !== "" ? ` (${codeSpan(f.fix.url)})` : ""}`,
     `- **vuln-bot:** ${statusLine(status)}`,
     "",
-    "| Library | Brought in by |",
-    "| --- | --- |",
+    "| Library |",
+    "| --- |",
     ...rows,
   ].join("\n");
 }

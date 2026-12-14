@@ -539,7 +539,7 @@ and read by the same vuln-bot commit within one run, so they need none.
 | `severity` | `critical`, `high`, `medium` or `low` | the highest `vulnerabilities[].severity` across all nodes for the ID (lower case in the report) |
 | `score` | number | the highest `score` |
 | `url`, `description`, `published` | for the issue body | `url`, `description`, `publishDate` |
-| `libraries[]` | `{ file, sha1, dependencyFiles[] }`, deduplicated by `file` and `sha1` | node `name` (a file name with a version, for example `guava-33.4.8-jre.jar`), `sha1`, and `dependencyFile` made relative to the checkout |
+| `libraries[]` | `{ file, sha1, dependencyFiles[] }`, deduplicated by `file` and `sha1`. `dependencyFiles` goes into the fix prompt only, not into the issue (item 9) | node `name` (a file name with a version, for example `guava-33.4.8-jre.jar`), `sha1`, and `dependencyFile` made relative to the checkout |
 | `fix` | `{ available, text, url }` | see below |
 
 How `fix` is built:
@@ -1417,6 +1417,11 @@ Each phase ends with `npm run typecheck` and `npm test` passing.
 *   **Proposed Changes**:
     *   **Issue body:** `issueBody(finding, marker, status)` renders the text,
         the status block, and the marker as the last line.
+    *   **Status block:** severity, Mend link, fix, vuln-bot's status, and a
+        table of the library files. It leaves out the dependency files: Mend
+        attributes a library to a different set of build files from one scan
+        of the same commit to the next, and any difference in the block
+        rewrites the issue.
     *   **Comments:** `stateComment(kind, details, runUrl)` covers each state
         change and each outcome.
     *   **PR body:** `prBody(results, findings, issueNumbers, marker)` renders:

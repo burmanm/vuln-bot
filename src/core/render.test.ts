@@ -28,7 +28,6 @@ const result = (over: Partial<FixResultEntry> = {}): FixResultEntry => ({ id: "C
 const SINKS: Record<string, { render: (s: string) => string; marker: "issue" | "pr" | "none" }> = {
   "issue body, description": { render: (s) => issueBody(finding({ description: s }), MARKER, { kind: "fixable" }), marker: "issue" },
   "issue body, library file": { render: (s) => issueBody(finding({ libraries: [{ file: s, sha1: "", dependencyFiles: [] }] }), MARKER, { kind: "no-fix" }), marker: "issue" },
-  "issue body, dependency file": { render: (s) => issueBody(finding({ libraries: [{ file: "a.jar", sha1: "", dependencyFiles: [s, "b"] }] }), MARKER, { kind: "fixable" }), marker: "issue" },
   "issue body, Mend url": { render: (s) => issueBody(finding({ url: s }), MARKER, { kind: "fixable" }), marker: "issue" },
   "issue body, fix text and url": { render: (s) => issueBody(finding({ fix: { available: true, text: s, url: s } }), MARKER, { kind: "fixable" }), marker: "issue" },
   "issue body, id": { render: (s) => issueBody(finding({ id: s }), MARKER, { kind: "fixable" }), marker: "issue" },
@@ -104,7 +103,9 @@ describe("issues", () => {
   test("the body: description, status block with libraries and fix, the marker last", () => {
     const body = issueBody(finding(), MARKER, { kind: "fixable" });
     assert.match(body, /<!-- vuln-bot:status -->\n### Status/);
-    assert.match(body, /\| guava-33\.4\.8-jre\.jar \| server\/build\.gradle \|/);
+    assert.match(body, /\| Library \|\n\| --- \|\n\| guava-33\.4\.8-jre\.jar \|/);
+    // Mend's dependency files change between scans of one commit, so they stay out of the issue.
+    assert.doesNotMatch(body, /server\/build\.gradle/);
     assert.match(body, /\*\*Fix:\*\* `com\.google\.guava:guava:33\.7\.2`/);
     assert.deepEqual(decodeIssueMarker(body), MARKER);
   });

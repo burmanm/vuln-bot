@@ -225,10 +225,10 @@ describe("the publish stage", { timeout: 60_000 }, () => {
     assert.match(git(s.bare, [`--git-dir=${s.bare}`, "show", `${branch}:gradle.properties`]).stdout, /33\.7\.2/);
   });
 
-  test("a rejected push records refused with the reason", async () => {
+  test("a rejected push records refused with the reason, and fails the job", async () => {
     const s = setup();
     git(s.checkout, ["remote", "set-url", "origin", join(s.work, "no-such-remote")]);
-    assert.equal(await s.run(), 0);
+    assert.equal(await s.run(), 1);
     assert.equal(s.gh.pulls.length, 0);
     assert.equal(marker(s.gh, s.issue1.number)?.lastAttempt?.outcome, "refused");
     assert.match(s.gh.issue(s.issue1.number).comments.at(-1)!, /push rejected/);

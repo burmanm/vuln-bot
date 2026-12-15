@@ -851,7 +851,10 @@ failed. Otherwise, in `full` mode, the stage:
     App token. If the branch already exists without an open PR, which happens
     when an earlier attempt of the same run crashed, the push is a force push.
     If the push is rejected, for example because the branch requires signed
-    commits, every requested ID gets `refused` with the reason.
+    commits or a branch named `vuln-bot` already exists, every requested ID
+    gets `refused` with the reason, and the publish job fails: a person has to
+    remove the cause and add the retry label. `refused` keeps the next runs
+    from starting bob again for those IDs meanwhile.
 4.  **Opens the PR** against the default branch. The PR body has:
     *   a table of ID, severity, library, from, to and issue, where every cell
         goes through `tableCell()`;
@@ -1822,7 +1825,8 @@ Each phase ends with `npm run typecheck` and `npm test` passing.
         GitHub.
     7.  Write the record and the summary.
 
-    If no ID is `fixed`, it opens no PR and only records attempts.
+    If no ID is `fixed`, it opens no PR and only records attempts. It exits 1
+    when a GitHub write failed or the push was rejected, otherwise 0.
 
 ##### 32. `src/cli/command-args.ts` (Create, copied)
 
@@ -1916,7 +1920,7 @@ Each phase ends with `npm run typecheck` and `npm test` passing.
 
     | Test file | What it covers |
     | --- | --- |
-    | `src/stages/publish.test.ts` | With the fetch fake and prepared fix directories, one case per row of the outcome table, including a missing fix directory. Also: each check refusing; a missing status for one ID; `dry-run` writes nothing, not even outcomes; adopting an open PR; force-pushing only this run's own branch when no PR exists; a rejected push recorded as `refused`; the commit identity; labels and reviewers; the retry label removed only for `retryLabelSeen`; the issue body re-read before writing. |
+    | `src/stages/publish.test.ts` | With the fetch fake and prepared fix directories, one case per row of the outcome table, including a missing fix directory. Also: each check refusing; a missing status for one ID; `dry-run` writes nothing, not even outcomes; adopting an open PR; force-pushing only this run's own branch when no PR exists; a rejected push recorded as `refused`, with exit code 1; the commit identity; labels and reviewers; the retry label removed only for `retryLabelSeen`; the issue body re-read before writing. |
     | `src/cli/launch.test.ts` | The argument list and environment; stdin closed; path options made absolute; exit code passed through. |
     | `pi-vuln/command/command.test.ts` | Through the launcher, with the faux provider: a stage runs and sets the exit code; a thrown error gives a non-zero exit; `session_shutdown` aborts a running stage and its files are still written. |
 

@@ -191,7 +191,10 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
         }
       } catch (e) {
         if (e instanceof PushRejected) {
+          // Recorded as refused, so the next runs do not start bob again for it; the job fails,
+          // because a person has to remove the cause (a conflicting ref, a branch rule) and add the retry label.
           for (const x of outcomes) if (x.outcome !== "none") Object.assign(x, { outcome: "refused", reason: `push rejected: ${e.message}` });
+          failures.push(`pushing ${branch}: ${e.message}. Remove the cause, then add the label ${RETRY_LABEL} to the issues of ${fixedIds.join(", ")}`);
         } else {
           failures.push(`opening the PR: ${errorText(e)}`);
           for (const x of outcomes) if (x.outcome === "pr-opened") Object.assign(x, { outcome: "none", reason: `the PR could not be opened (${errorText(e)}); tried again next run` });

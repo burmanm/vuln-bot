@@ -21,7 +21,7 @@ const OUTCOME_TEXT: Record<AttemptOutcome, string> = {
   "pr-opened": "a PR was opened",
   "not-fixed": "the agent could not fix it",
   "timed-out": "the agent's session timed out or was stopped",
-  refused: "the agent's change was refused by the publish checks",
+  refused: "the publish job refused the agent's change or could not push it; the run's summary gives the reason",
   declined: "the PR was closed without merging",
   "not-fixed-after-merge": "the PR was merged, but Mend still reports the vulnerability",
 };

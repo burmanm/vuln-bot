@@ -16,6 +16,51 @@ workflows (the Mend check and CI) run. PRs opened with a job's
 - **A private vuln-bot repository:** its Settings → Actions → General →
   "Access" must allow the target repository to use its action.
 
+### Without a GitHub App
+
+When no App can be given these permissions, the publish job can use its own
+`GITHUB_TOKEN`. vuln-bot finds its PRs by the `vuln-bot/` branch prefix, not
+by author, so no code changes; only the workflow's publish job does:
+
+```yaml
+  publish:
+    # Write in every mode: the publish stage writes nothing in dry-run.
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      # No "GitHub App token" step.
+      - name: Check out the scanned commit
+        uses: actions/checkout@…
+        with:
+          ref: ${{ needs.scan-plan.outputs.sha }}
+          token: ${{ github.token }}
+          persist-credentials: true
+      # … the two downloads, unchanged …
+      - name: Publish
+        uses: VULN_BOT_OWNER/vuln-bot/action@…
+        with:
+          stage: publish
+          token: ${{ github.token }}
+          app-slug: github-actions # the commit is made as github-actions[bot]
+          # … the other inputs, unchanged …
+```
+
+- **Repository setting:** Settings → Actions → General → "Allow GitHub
+  Actions to create and approve pull requests" must be on, or opening the PR
+  fails.
+- **CI on bot PRs:** GitHub starts no workflows for a PR opened with
+  `GITHUB_TOKEN`. To run CI and the Mend check on a vuln-bot PR, a person
+  closes and reopens it.
+- **Secrets and variables:** `VULN_BOT_APP_PRIVATE_KEY` and
+  `VULN_BOT_APP_CLIENT_ID` are not needed.
+- **What still holds:** `GITHUB_TOKEN` cannot change `.github/workflows`, and
+  the fix job still has no write token.
+- **Workflow tests:** `src/workflow.test.ts` checks the reference workflow,
+  which uses an App. A copy changed this way fails its App and publish
+  permission checks, as intended.
+
 ## 2. Secrets and variables
 
 Secrets, in the target repository:

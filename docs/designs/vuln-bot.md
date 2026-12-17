@@ -1,7 +1,8 @@
 # vuln-bot
 
 *   **Author:** Michael Burman
-*   **Status:** Proposed (revised after Goldfish review)
+*   **Status:** Proposed (revised after Goldfish review). Amended 2026-12-17
+    with image findings (I-1 to I-14).
 *   **Date:** 2026-11-27
 
 --------------------------------------------------------------------------------
@@ -34,6 +35,12 @@ of a larger security bot: later, PSIRT case handling and security advisories
 will feed the same issue and PR code. The first target is
 `riptano/cassandra-sidecar` (Gradle, default branch `analytics_fork`). Go
 repositories follow.
+
+The image amendment (I-1 to I-14, "Image findings" in the Technical Plan) adds
+a second finding source: the container images a repository ships, scanned
+with osv-scanner. For those, plain code chooses the new image tag or chart
+version by scanning candidates, and changes a pinned tag itself. The first
+target is `riptano/mission-control`.
 
 ### Terms
 
@@ -115,7 +122,8 @@ The work is split:
         severity threshold in that scan.
     *   There is one issue per ID and no duplicates.
     *   A scan is usable when `mend-results.json` exists, parses, and is a
-        non-empty list of project trees.
+        non-empty list of project trees. With images, the image scan must also
+        be usable (I-1).
 *   **G-2. Issues follow the scan.**
     *   In `issues` or `full` mode, an issue closes when a usable scan no
         longer reports its ID at or above the threshold, whatever removed it.
@@ -124,7 +132,8 @@ The work is split:
 *   **G-3. Every fixable finding gets a PR or a recorded outcome, with no human
     work.**
     *   This applies in `full` mode, to every ID that meets all of these:
-        *   Mend lists an `UPGRADE_VERSION` fix for it;
+        *   Mend lists an `UPGRADE_VERSION` fix for it, and every image that
+            carries it has a target (I-10);
         *   no open bot PR covers it;
         *   no earlier attempt blocks it.
     *   For each such ID, the run either opens a PR or records the outcome on
@@ -191,8 +200,12 @@ The work is split:
 *   **A "won't fix" or ignore state.**
     *   Suppression is done in Mend's bypass list, outside vuln-bot (U-4).
     *   As long as Mend reports an ID, its issue stays open.
-*   **Rules in plain code for choosing versions.** bob chooses, from Mend's
-    suggestion and the smallest-change policy (U-5).
+*   **Rules in plain code for choosing library versions.** For Mend findings,
+    bob chooses, from Mend's suggestion and the smallest-change policy (U-5).
+    Image versions are the exception: plain code chooses them by scanning
+    candidates (I-4).
+*   **Major image or chart upgrades.** They are named in the issue, never
+    chosen (I-6).
 *   **Running Mend inside bob's job.** The PR's own Mend run and CI check the
     change (U-10).
 *   **Counting bob's cost.** bob reports none over ACP. Time limits bound it
@@ -207,8 +220,25 @@ The work is split:
 
 ## Open Questions
 
-None. The unknowns that remain are listed under Risks & Mitigations. Each one
-has a fallback that does not depend on how it resolves.
+For the base design, none. The unknowns that remain are listed under Risks &
+Mitigations. Each one has a fallback that does not depend on how it resolves.
+
+For the image amendment:
+
+1.  **CHANGELOG lines.** Mission Control adds a `CHANGELOG/CHANGELOG-<release>.md`
+    line with every bump. Should a plain-code tag edit add one too, through a
+    per-repository template, or is that left to the reviewer?
+2.  **Vector pins.** The example components assume that tag pins for the
+    `aggregator` and `agent` aliases are added once, by hand. Is that the
+    intended way to follow upstream Vector releases while the chart stays on
+    the fork, or should Vector be `none` and fixed through a fork release?
+3.  **Images Mission Control builds itself.** They are skipped (I-12). Their
+    base images (for example UBI) could have their own component later. Is
+    that wanted, and where is the base image set?
+4.  **osv-scanner's report.** The field names used by the reader (group IDs
+    and aliases, the highest severity, image layer details) and the exit code
+    for an image with no packages are confirmed against captured Mission
+    Control reports in item 46, before the reader is written.
 
 ## Decision Log
 
@@ -239,6 +269,20 @@ has a fallback that does not depend on how it resolves.
 | R-4 | Gradle-cache poisoning by bob is not treated as a risk. People with write access already hold the repository's secrets. | review |
 | R-5 | The Mend scan's configuration (URL, scope, bypass list) is the repository's concern. vuln-bot only reads the exported report. | review |
 | R-6 | Timing races between a merge and the nightly scan are accepted. A wrong `not-fixed-after-merge` costs one reopen and one label to retry. | review |
+| I-1 | Shipped images are a second finding source next to Mend. The two are merged by ID into one scan result before the planner. If either is unusable, the scan is unusable. | image amendment |
+| I-2 | The repository writes the list of images it ships. vuln-bot does not derive it from `Chart.yaml`, because values override tags. | image amendment |
+| I-3 | One issue per vulnerability ID across both sources. An OSV group is named by its CVE ID or alias when it has one. | image amendment |
+| I-4 | Plain code chooses image versions, by scanning candidate tags. OSV's fixed package versions are shown, but never decide fix work. Amends U-5 for images. | image amendment |
+| I-5 | Candidates are on the current release line: same prefix and variant, ordered by version number, never by date. Prereleases and floating tags never count. | image amendment |
+| I-6 | Patch first, then minor if the component allows it, never major. Chart versions never cross a chart major. | image amendment |
+| I-7 | A candidate clears an ID only if its own scan no longer reports it, and it is refused if it adds an ID at or above the threshold. | image amendment |
+| I-8 | Each component declares, per level, whether a release is made through a tag pin, a subchart version, or not at all, in `vulnBot.images` in the repository's agent directory. | image amendment |
+| I-9 | Plain code applies tag targets at declared locations. Chart targets, and components marked `agent`, go to bob with the version fixed. bob is not started when nothing is left for it. | image amendment |
+| I-10 | An ID is fix work only when every image that carries it has a target that clears it, and Mend's part, if any, has a fix. | image amendment |
+| I-11 | The fix text includes the image targets, so a new release retries a blocked ID without a label. U-11 is unchanged. | image amendment |
+| I-12 | Images the repository builds itself are not scanned. Mend covers their code dependencies. | image amendment |
+| I-13 | osv-scanner and crane are installed by the action, pinned by version and sha256. Images are pulled with crane and scanned as archives, with no Docker daemon. | image amendment |
+| I-14 | Publish records outcomes from `result.json` alone when no bob session ran, and refuses an image ID whose reported `to` differs from its target. | image amendment |
 
 ## Risks & Mitigations
 
@@ -251,6 +295,13 @@ has a fallback that does not depend on how it resolves.
 | The plan stage's token (`issues: write`) is in the same job as the Mend scan, which runs Gradle and the Mend CLI. | Code run by the scan could write issues in this one repository. | The token can write only issues, only in this repository, and only while the job runs. The App's key is not in this job. | Accepted. |
 | vuln-bot relies on GitHub's issue-to-PR link (`closedByPullRequestsReferences` with closed PRs included) to find an issue's latest bot PR, including merged ones. | If GitHub omitted merged PRs, CUJ 3 would become a plain reopen with no `not-fixed-after-merge` record. | E2E step 4 checks the closed case. Check the merged case on the first merged bot PR. | To verify on the first merged PR. |
 | One bob session per run covers all fixable IDs. | Once the threshold is lowered, one bad change fails CI for the whole PR. | At the launch threshold, the sample report has 2 IDs. | Revisit when the threshold is lowered (Future Improvements). |
+| osv-scanner's JSON differs from what the image reader expects, or changes between versions. | Wrong or missing image findings. | osv-scanner is pinned (I-13). Fixtures come from real Mission Control reports (item 46). A report that does not parse makes the scan unusable, so nothing closes. | Mitigated. |
+| A vulnerability with no CVSS score is `low`. | At the `high` threshold it gets no issue. | The run record counts unscored groups. | Accepted. Revisit if the count is large. |
+| Third-party images are often released after the fix in the package. | Many image IDs stay issue-only for a while. | This is CUJ 2 for images. The status block says why, and a new release changes the fix text (I-11). | Accepted. |
+| A tag can be moved after the scan-plan job scanned it. | The merged tag could differ from the scanned digest. | The PR body records the scanned digest. The next night's scan reopens the issue if the ID is still there (CUJ 3). | Accepted. |
+| A chart bump changes images other than the scanned one (for example a gateway's nginx). | It could bring new IDs. | The next night's scan reports them as new issues. | Accepted. |
+| One failed pull (registry outage, Docker Hub rate limit) makes the whole scan unusable. | A night with no issue changes and no fixes. | Registry logins in the `REPOSITORY` step. The run fails visibly, and the next night tries again (R-3). | Accepted. A partial scan would close issues wrongly (G-2). |
+| The scan-plan job pulls images with the repository's registry credentials, and runs `helm template` on the checkout. | Code in the default branch could read those credentials. | It already runs Gradle and the Mend CLI with the Mend secrets. The default branch is reviewed code. | Accepted. |
 
 ## Critical User Journeys (CUJs)
 
@@ -379,6 +430,54 @@ has a fallback that does not depend on how it resolves.
     *   No PR is opened for that ID.
     *   The ID is tried again only when Mend's fix text changes, or when someone
         adds `vuln-bot/retry-update`.
+
+### CUJ 9: A vulnerability in a shipped image, fixed by a patch release
+
+*   **Given**:
+    *   `riptano/mission-control` ships `docker.io/grafana/grafana:12.4.14`,
+        pinned at `grafana.image.tag` in `charts/values.yaml`.
+    *   osv-scanner reports CVE-2026-1001 (high) in a package of that image.
+    *   The registry has `12.4.17`, `12.5.3` and `13.0.1`. Grafana released
+        `12.4.17` after `13.0.0`.
+*   **When**: The nightly run starts.
+*   **Then**:
+    *   The run opens the issue
+        `[vuln-bot] CVE-2026-1001 (high) in <package> <version> in docker.io/grafana/grafana:12.4.14`.
+    *   It scans `12.4.17`, the newest patch release. The scan no longer
+        reports CVE-2026-1001 and adds no new High or Critical ID, so `12.4.17`
+        is the target. `12.5.3` is not scanned, and `13.0.1` is never a
+        candidate.
+    *   The fix stage sets the tag to `12.4.17` in `charts/values.yaml` with
+        plain code. bob is not started.
+    *   The PR body names the component, `12.4.14` → `12.4.17`, and the
+        scanned digest, with `Fixes #<issue>`.
+
+### CUJ 10: Only a major release clears it
+
+*   **Given**: As in CUJ 9, but `12.4.17` and `12.5.3` still have
+    CVE-2026-1001, and only `13.0.1` does not.
+*   **When**: The nightly run starts, on this night and on the nights after.
+*   **Then**:
+    *   The issue's status says that no patch or minor release of grafana
+        clears it, and names `13.0.1` as the newest major release. bob is not
+        started and no PR is opened.
+    *   On the first night that a new `12.4.x` or `12.5.x` release clears it,
+        the fix text changes and the run goes on as in CUJ 9.
+    *   A person who wants the major upgrade makes it by hand.
+
+### CUJ 11: A minor release that needs the chart
+
+*   **Given**: Loki is at chart `6.55.0` with its image pinned at `3.7.11`.
+    No `3.7.x` release clears the ID, but chart `6.58.1` carries `3.8.2`,
+    which does.
+*   **When**: The nightly run starts.
+*   **Then**:
+    *   The target is chart `6.55.0` → `6.58.1`, image `3.7.11` → `3.8.2`,
+        because Loki's `minor` level is `chart`.
+    *   bob gets the target as fixed. It changes `Chart.yaml`, `Chart.lock`,
+        the pin, and any values the new chart needs, and checks the result
+        with `helm template`.
+    *   If bob reports another `to`, publish refuses the ID (I-14).
 
 ## Technical Plan (Architecture)
 
@@ -909,6 +1008,341 @@ v1 has one source (`src/sources/mend.ts`) and one ecosystem
 and prompt paragraph. To add a new input (PSIRT, advisories), add a reader that
 returns a Scan result. Neither change touches the planner or the publisher.
 
+### Image findings (amendment, I-1 to I-14)
+
+This amendment adds a second finding source: the container images a
+repository ships. The first target is `riptano/mission-control`, which ships
+a Hauler bundle of about thirty images next to its own Go code.
+
+**Why Mend does not cover this.** Mend scans the repository's build files.
+What Mission Control ships is decided elsewhere:
+
+*   **The image list** is built from the rendered `charts/` chart, including
+    every subchart, plus the `image_config.yaml` ConfigMap and
+    `scripts/airgap/additional-images.txt` (see
+    `scripts/hauler_airgap_package.sh`).
+*   **Tags are often overridden.** `charts/values.yaml` pins some subchart
+    images, so `Chart.yaml` alone does not say what ships (I-2).
+*   **A package fix is not a change the repository can make.** osv-scanner
+    reports, for example, openssl 3.0.13 in `docker.io/grafana/grafana:12.4.14`,
+    fixed in openssl 3.0.14. The repository cannot change openssl. It can only
+    change the image tag or the subchart version, so something has to find the
+    tag that no longer has the vulnerability (I-4).
+
+#### Shape of a run with images
+
+Only the scan-plan job and the fix stage change. The planner and the publish
+stage stay as they are, apart from the two publish rules below.
+
+```text
+ ┌──────────────── Job 1: scan-plan ──────────────────────────────────────────┐
+ │ 1. checkout, record SHA                                                    │
+ │ 2. Mend CLI (unchanged)                                                    │
+ │ 3. REPOSITORY: registry logins; write images.txt from the checkout         │
+ │ 4. pi /vuln-bot plan --report mend-results.json --images images.txt        │
+ │      images.txt ─► pull + osv-scanner per image ─► components              │
+ │      ─► candidate tags or chart versions ─► pull + osv-scanner per         │
+ │         candidate ─► targets                                               │
+ │      Mend report + image findings ─► merge by ID ─► one scan result        │
+ │      ─► planner (unchanged) ─► issues ─► plan.json (with targets)          │
+ └────────────────────────────────┬───────────────────────────────────────────┘
+ ┌──────────────── Job 2: fix ────▼───────────────────────────────────────────┐
+ │ pi /vuln-bot fix: plain-code tag edits ─► bob for the rest, if any         │
+ │      ─► one patch, one result.json                                         │
+ └────────────────────────────────┬───────────────────────────────────────────┘
+ ┌──────────────── Job 3: publish ▼───────────────────────────────────────────┐
+ │ unchanged, plus: outcomes without a bob session; a target check            │
+ └────────────────────────────────────────────────────────────────────────────┘
+```
+
+#### The image list
+
+*   **The repository writes it.** A `REPOSITORY` step in the scan-plan job
+    writes `images.txt`, one image reference per line, from the default
+    branch's checkout. For Mission Control this is the image-listing half of
+    `hauler_airgap_package.sh`, run on `charts/` after
+    `helm dependency build`, instead of on the published chart.
+*   **Usable** when the file exists, is not empty, and every line parses as an
+    image reference with a tag. Otherwise the whole scan is unusable (I-1).
+*   **Images the repository builds itself** (for Mission Control: the
+    operator, UI, dex and cqlsh images, tagged with the commit) are listed in
+    `vulnBot.images.skip` and are not scanned (I-12). Mend covers their code
+    dependencies.
+*   **A failed pull or scan** of any listed image makes the scan unusable.
+    A partial image scan would close the issues of the images it missed (G-2).
+
+#### Scanning
+
+*   **Tools.** The action installs osv-scanner and crane, each pinned by version
+    and sha256 (I-13).
+*   **Pulling.** osv-scanner's `scan image` shells out to `docker pull` when the
+    image is not local. vuln-bot instead pulls each image with
+    `crane pull` into a tarball under `runner.temp`, records its digest, and
+    scans it with `osv-scanner scan image --archive --format json`. crane reads
+    the registry logins that the `REPOSITORY` step made.
+*   **Exit codes.** 0 (no vulnerabilities) and 1 (vulnerabilities found) are
+    normal. 128 (no packages found, for example a `scratch` image) is normal
+    with no findings. Any other exit code makes the scan unusable. Item 46
+    confirms these codes.
+*   **Order and cost.** Images are scanned one at a time, and each tarball is
+    deleted after its scan. The scan-plan job's `timeout-minutes` goes from 30
+    to 60.
+
+#### Reading osv-scanner's report (`src/sources/osv.ts`)
+
+One report per image. Each vulnerability group in the report becomes one
+image finding:
+
+*   **ID.** The group's `CVE-` ID or alias, in upper case. With several CVE
+    aliases, the first in sort order, and the others are listed in the issue.
+    With none, the first of the group's IDs in sort order (for example a
+    `GHSA-` or `GO-` ID). This keeps one issue per vulnerability when Mend and
+    osv-scanner both report it (I-3).
+*   **Severity.** From the group's highest CVSS score: 9.0 or more is
+    `critical`, 7.0 or more `high`, 4.0 or more `medium`, otherwise `low`. A
+    group with no score is `low`. The run record counts unscored groups, so
+    they are not lost silently.
+*   **What is affected.** `{ image, digest, package, version, ecosystem }` for
+    each affected package. OSV's fixed package versions are shown in the issue
+    for information. They never make an ID fix work (I-4).
+
+`Finding` gets an optional `images[]` field for this. `libraries[]` stays
+Mend's.
+
+#### Components
+
+A component is a group of image repositories whose version is changed in one
+way. Components are declared in the repository's agent directory, under
+`vulnBot.images` in `settings.json` (I-8). For Mission Control:
+
+```json
+{
+  "vulnBot": {
+    "images": {
+      "skip": ["icr.io/cpopen/ibm-ds-mission-control/mission-control", "…"],
+      "components": {
+        "grafana": {
+          "images": ["docker.io/grafana/grafana"],
+          "tags": [{ "file": "charts/values.yaml", "path": "grafana.image.tag" }],
+          "chart": { "file": "charts/Chart.yaml", "dependency": "grafana" },
+          "patch": "tag",
+          "minor": "chart"
+        },
+        "loki-canary": {
+          "images": ["docker.io/grafana/loki-canary"],
+          "chart": { "file": "charts/Chart.yaml", "dependency": "loki" },
+          "patch": "chart",
+          "minor": "chart"
+        },
+        "vector": {
+          "images": ["timberio/vector"],
+          "tags": [
+            { "file": "charts/values.yaml", "path": "aggregator.image.tag" },
+            { "file": "charts/values.yaml", "path": "agent.image.tag" }
+          ],
+          "patch": "tag",
+          "minor": "tag"
+        },
+        "hcd": {
+          "images": ["icr.io/ds-mission-control-private/hcd"],
+          "tags": [{ "file": "scripts/airgap/additional-images.txt" }],
+          "patch": "tag",
+          "minor": "none",
+          "edit": "agent"
+        },
+        "medusa": {
+          "images": ["icr.io/cpopen/ibm-ds-mission-control/medusa"],
+          "patch": "none",
+          "minor": "none",
+          "note": "Set in k8ssandra-operator: charts/k8ssandra-operator/values.yaml"
+        }
+      }
+    }
+  }
+}
+```
+
+*   **`images`**: image repositories, without a tag. A listed image belongs to
+    the component whose repository equals its own.
+*   **`tags`**: where the tag is pinned. A location is either a YAML file with a
+    dotted `path`, or a text file whose lines are whole image references (as
+    `additional-images.txt` is).
+*   **`chart`**: the dependency in `Chart.yaml` whose `appVersion` sets the
+    image tag. The chart repository is read from that dependency's
+    `repository`.
+*   **`patch` and `minor`**: how a release of that level is made: `tag`,
+    `chart` or `none`. This is how the three cases differ:
+    *   **Tag pinned on an older chart** (Grafana, Mimir, Loki). Their charts
+        are not released for every patch release, but usually are for minor
+        releases. So `patch` is `tag` and `minor` is `chart`.
+    *   **A forked chart** that does not follow upstream (Vector, from
+        `k8ssandra/helm-charts`). Only a tag pin follows upstream, so both
+        levels are `tag`. The pins are added once, by hand, before the
+        component is declared.
+    *   **Set in another repository** (Medusa and Reaper, in
+        k8ssandra-operator). Both levels are `none`, and `note` says where the
+        fix goes.
+*   **`edit`**: `plain` (the default) or `agent`. See "Who makes the change".
+*   **`tagPattern`**: optional, for a tag scheme that the default rule below
+    does not parse.
+
+**An image with no component** still gets its issues (G-1). Its status says
+that no component is declared, and its IDs are never fix work.
+
+**Several tags of one repository** are separate release lines. For example,
+`cass-management-api` ships `4.0.20-ubi`, `4.1.11-ubi` and `5.0.8-ubi`, and
+each is resolved on its own line.
+
+#### Choosing a target (I-5, I-6, I-7)
+
+Plain code chooses the version, not bob (I-4). bob is not needed for it: the
+question "which tag no longer has this vulnerability" is answered by scanning
+the tags.
+
+**Release lines.** A tag parses as `<prefix><major>.<minor>.<patch><variant>`,
+where `prefix` is empty or `v`, and `variant` is the rest, for example `-ubi`
+or `-distroless-libc`. A candidate must have the current tag's prefix and
+variant exactly. This one rule drops:
+
+*   prereleases (`12.5.0-beta1`, `3.7.0-rc.2`), because their rest differs;
+*   floating tags (`1.0-ubi`, `latest`) and commit tags, because they do not
+    parse;
+*   other variants (`0.61.0-debian` for a `-distroless-libc` image).
+
+**Order.** Candidates are ordered by version number within the line. The
+release date is never used. Grafana 12.4.17 can be published after 13.0.0, and
+that does not make it newer or older than anything on another line.
+
+**Tiers.**
+
+1.  **Patch:** the highest tag with the same major and minor and a higher
+    patch.
+2.  **Minor:** the highest tag with the same major and a higher minor, if the
+    component's `minor` is not `none`.
+3.  **Major:** never. The issue status names the newest major release only as
+    information.
+
+**For a `chart` level**, the candidates come from the chart repository instead
+(`index.yaml` for an HTTP repository, the tag list for an `oci://` one):
+
+*   only chart versions with the same chart major as the current one, and none
+    with a prerelease part;
+*   the image tag is the chart version's `appVersion`, with the current
+    prefix and variant added;
+*   the tier is decided by that image tag, as above. For the chosen tag, the
+    highest chart version that carries it is used.
+
+**The check.** Each tier's candidate is pulled and scanned like a listed image.
+
+*   It may clear an ID only if the scan no longer reports that ID.
+*   It is refused if it brings any ID at or above the threshold that the
+    current image does not have. The status block says so, for example
+    "12.4.17 clears CVE-A but adds CVE-B".
+*   Of the patch and minor candidates, the one that clears the most of the
+    line's IDs is the target, with ties going to patch. The minor candidate is
+    scanned only when the patch candidate does not clear every ID.
+*   This is at most two candidate scans per release line per run.
+
+**Worked example.** The current tag is `12.4.14`. The registry has `12.4.15`,
+`12.4.17`, `12.5.0-beta1`, `12.5.3`, `13.0.0` and `13.0.1`.
+
+*   The patch candidate is `12.4.17`. If its scan clears the IDs, it is the
+    target.
+*   If not, the minor candidate is `12.5.3`.
+*   `12.5.0-beta1`, `13.0.0` and `13.0.1` are never candidates.
+
+**A target** is
+`{ component, image, from, to, level, via, chartFrom?, chartTo?, digest, clears[] }`.
+It goes into the finding, into `plan.json`, and into the issue's status block.
+
+#### Mend and image findings in one scan (I-1, I-10, I-11)
+
+`src/sources/merge.ts` merges the Mend findings and the image findings by ID
+into one `ScanResult`, before the planner sees it.
+
+*   **Usable** only if both the Mend report and the image scan are usable. If
+    either is unusable, the planner gets an unusable scan and the run fails, as
+    before.
+*   **Severity and score** are the highest of the two sources.
+*   **`fix.available`** is true when both of these hold:
+    *   the ID has no Mend libraries, or Mend has a fix for them;
+    *   the ID is in no image, or every image that carries it has a target
+        that clears it.
+
+    A `Fixes #N` line must mean that the ID is gone (G-4), so an ID that only
+    some images can shed stays issue-only (I-10).
+*   **`fix.text`** is Mend's fix text, then ` | `, then the targets as
+    `<component> <to>`, sorted and joined with `", "`. A new release that
+    gives a new target changes the fix text, so a blocked ID is tried again
+    with no label (U-11, unchanged).
+
+The planner reads only `fix.available` and `fix.text`, so it does not change.
+
+#### Who makes the change (I-9)
+
+The fix stage first applies the targets it can apply itself, then starts bob
+for the rest. If nothing is left for bob, bob is not started.
+
+**Plain code** applies a target when its level is `tag` and the component's
+`edit` is `plain`:
+
+*   **In a YAML file,** only the text of the scalar at `path` is replaced, at
+    its source position, so comments and layout stay as they are.
+*   **In a text file,** the line equal to `<image>:<from>` becomes
+    `<image>:<to>`.
+*   **If the path is missing, or the line is not there exactly once,** the
+    target goes to bob instead.
+*   Plain code writes the result entry for that ID itself:
+    `status: "fixed"`, `from`, `to`, the files it changed, and a note naming
+    the scanned digest.
+
+**bob** gets the rest:
+
+*   targets whose level is `chart`: the `Chart.yaml` version, `Chart.lock`
+    through `helm dependency update`, any tag pin moved to the same tag, and
+    any values change the new chart version needs;
+*   targets of components whose `edit` is `agent`. For HCD, the tag also
+    appears in CI, tests, fixtures and the UI's version list;
+*   Mend findings, as before.
+
+The prompt gives bob each image target as fixed: "set it to exactly `<to>`;
+do not choose another version". The policy section applies to Mend findings
+only. An ID with both a Mend part and an image part is `fixed` only if both
+parts are.
+
+**Ecosystems.** The fix stage now detects a list of ecosystems, not just
+Gradle, and adds each one's paragraph to the prompt. Helm is detected by a
+`Chart.yaml` in the repository and Go by `go.mod` at the root. A repository
+that matches none is still refused, as before.
+
+#### What publish adds (I-14)
+
+*   **No bob session.** When the fix stage started no bob session because
+    plain code applied everything, `session.json` has `agent: false`. The
+    outcomes then come straight from `result.json`, and the session-ending
+    table does not apply.
+*   **Target check (check 8).** For each ID reported `fixed` that has an image
+    target, `to` in `result.json` must equal the target's `to`. If not, the
+    ID is `refused`.
+*   **The PR body** shows, for each image target, the component, the image,
+    `from` and `to`, the chart versions if any, and the scanned digest.
+
+**Checking a PR.** The PR's own CI runs as before. No image scan runs on the
+PR. The target was already scanned by digest in the scan-plan job, and a tag
+moved after that is caught by the next night's scan (CUJ 3).
+
+#### Issues
+
+*   **Title:** `[vuln-bot] <ID> (<severity>) in <first affected item>`, where an
+    image item reads `openssl 3.0.13 in docker.io/grafana/grafana:12.4.14`.
+*   **Status block:** for each image, the affected packages, OSV's fixed
+    package versions, and either the target or why there is none:
+    *   no patch or minor release clears it, with the newest major release
+        named;
+    *   a candidate adds a new ID;
+    *   the component's level is `none`, with its `note`;
+    *   no component is declared.
+
 ## Alternatives Considered
 
 ### Approach
@@ -1051,6 +1485,63 @@ returns a Scan result. Neither change touches the planner or the publisher.
     launch, starting with Renovate in lookup mode on cassandra-sidecar: does it
     find where guava and jackson-databind are set, and does its report give
     positions plain code can edit?
+
+#### Alternative T: Take the image list from `Chart.yaml` and the subcharts' defaults
+
+*   **Description**: Read the chart dependencies and their default image tags,
+    with no list from the repository.
+*   **Pros**: No `REPOSITORY` step for the list.
+*   **Cons**: Values override tags, and `additional-images.txt` and the
+    `image_config.yaml` ConfigMap add images the charts do not name. The
+    result would not be what ships.
+*   **Reason for Rejection**: I-2.
+
+#### Alternative U: Choose the newest release by date
+
+*   **Description**: Take the most recently published stable tag, excluding
+    prereleases.
+*   **Pros**: Simple, and needs no tag parsing.
+*   **Cons**: Projects that maintain several lines publish older lines later.
+    Grafana 12.4.17 can come after 13.0.0, so "newest by date" may jump a
+    major, or step back to an older line, depending on the night. 13.0.0 can
+    also carry IDs of its own.
+*   **Reason for Rejection**: I-5. Order by version number within the line,
+    and let the candidate's scan decide.
+
+#### Alternative V: bob chooses image versions from OSV's fixed package versions
+
+*   **Description**: Give bob the vulnerable package and its fixed version,
+    and let it find an image tag that contains it, as it does for Mend's fix
+    text.
+*   **Pros**: One path for all findings.
+*   **Cons**: A package version does not name an image tag. To find one, bob
+    would have to list tags and scan them, which plain code can do the same
+    way every night, at no model cost. `fix.available` would also mean only
+    "a package fix exists", so bob would be started for IDs that no image
+    release fixes yet.
+*   **Reason for Rejection**: I-4. Plain code does what a tool can do.
+
+#### Alternative W: Renovate finds the candidate tags and chart versions
+
+*   **Description**: Run Renovate in lookup mode with its Docker and Helm
+    managers, and take its proposed updates as candidates.
+*   **Pros**: Renovate already keeps Docker tag variants apart (`-ubi`), and
+    finds tags in `values.yaml` when `repository` and `tag` sit side by side.
+*   **Cons**: Renovate cannot tell whether a candidate clears an ID, so the
+    candidate scans are still needed. The per-component choice between a tag
+    pin and a chart bump is still needed as well. It adds a second tool with
+    its own configuration for the part that is simplest to write.
+*   **Reason for Deferral**: Revisit together with Alternative S.
+
+#### Alternative X: Fix an ID in some images only, with `Refs #N`
+
+*   **Description**: When only some images that carry an ID have a target,
+    change those, and link the issue with `Refs #N` instead of `Fixes #N`.
+*   **Pros**: Gets the available fixes in sooner.
+*   **Cons**: A second kind of link, a partial state on the issue, and a PR
+    whose merge does not close anything.
+*   **Reason for Rejection**: I-10 for now. Revisit if IDs that are only
+    partly fixable turn out to be common.
 
 ### Design choices
 
@@ -1250,6 +1741,16 @@ returns a Scan result. Neither change touches the planner or the publisher.
     *   `.github/dependabot.yml`;
     *   `AGENTS.md`;
     *   commit `88e88afa`.
+*   The mission-control repository, for the image amendment:
+    *   `scripts/hauler_airgap_package.sh` (how the shipped image list is
+        built);
+    *   `scripts/airgap/additional-images.txt` and
+        `scripts/airgap/helm-overrides.yaml`;
+    *   `charts/Chart.yaml` and `charts/values.yaml`;
+    *   `docs/qa/dependencies-releases/README.md` (where each component's
+        version is changed).
+*   osv-scanner 2.7.1: `scan image` pulls through `docker pull` unless
+    `--archive` is given.
 *   The sample Mend report (2026-10-23, taken before `88e88afa`) is not
     committed. A trimmed copy becomes the fixture `src/sources/fixtures/mend-small.json`.
 
@@ -1273,6 +1774,11 @@ returns a Scan result. Neither change touches the planner or the publisher.
     longer reports. This would be a plain-code `workflow_run` consumer.
 *   **Closing obsolete bot PRs** whose IDs all went away by other means.
 *   **Release branches.**
+*   **Base images of the images a repository builds itself** (I-12), as their
+    own component, once it is known where each base image is set.
+*   **Partial image fixes** with `Refs #N` (Alternative X).
+*   **An osv-scanner check on bot PRs** that rescans the images whose tags the
+    PR changes, as the PR's own Mend run does for libraries.
 
 --------------------------------------------------------------------------------
 
@@ -1302,6 +1808,7 @@ Each phase ends with `npm run typecheck` and `npm test` passing.
 | 3. Fix | 23-30 | The ACP runner, prompt, result parsing, patch helpers and the fix stage |
 | 4. Publish and pi | 31-38 | The publish stage, the launcher, the pi command and the default agent directory |
 | 5. Delivery | 39-45 | The action, the reference workflow, the docs, and installation in cassandra-sidecar |
+| 6. Images | 46-64 | The image amendment: captured reports, the osv reader, release lines, candidate scans, the merge, plain-code edits, and installation in mission-control |
 
 ### Target Files to Create/Modify
 
@@ -2130,6 +2637,214 @@ Each phase ends with `npm run typecheck` and `npm test` passing.
 that the fixed IDs no longer appear in a scan of the PR branch (U-10). The
 repository's CI checks that the build and tests pass.
 
+#### Repository `vuln-bot`: Phase 6 (image amendment)
+
+##### 46. Captured osv-scanner reports (Spike, then Create)
+
+*   **Type / Scope**: Fixtures, and the facts the reader depends on.
+*   **Proposed Changes**:
+    *   Pull a few Mission Control images with crane and scan them with the
+        pinned osv-scanner, `--archive --format json`: grafana, a
+        distroless image (vector), a UBI image, and one with no packages if
+        there is one.
+    *   Confirm:
+        *   that crane's tarball is accepted by `--archive`;
+        *   the group fields (IDs, aliases, highest severity) and where the
+            fixed versions are;
+        *   the exit codes for "vulnerabilities found" and "no packages".
+    *   Answer Open Question 4 in this document, then trim the reports into
+        `src/sources/fixtures/osv-*.json`.
+
+##### 47. `src/core/schemas.ts` (Modify)
+
+*   **Type / Scope**: Data contracts.
+*   **Proposed Changes**:
+    *   `ImageItem` `{ image, digest, package, version, ecosystem, fixed[] }`
+        and `ImageTarget` as in "Choosing a target".
+    *   `Finding.images` (optional) holding, for each image release line, its
+        items and its target or the reason it has none.
+    *   `ImagesConfig`: `skip[]` and `components`, with `images[]`, `tags[]`,
+        `chart`, `patch`, `minor`, `edit`, `tagPattern` and `note`.
+    *   `session.json` gets `agent: boolean`.
+
+##### 48. `src/core/release-line.ts` (Create)
+
+*   **Type / Scope**: Tag parsing and candidate choice. Pure, no I/O.
+*   **Proposed Changes**:
+    *   `parseTag(tag, pattern?) → { prefix, major, minor, patch, variant } | undefined`.
+    *   `candidates(current, tags, minorAllowed) → { patch?, minor?, newestMajor? }`.
+    *   `chartCandidates(currentChart, currentTag, index, minorAllowed)`, the
+        same for chart versions, by `appVersion`.
+    *   `pickTarget(lineIds, patchScan?, minorScan?, threshold)`, the check
+        and the tie rule.
+
+##### 49. `src/sources/osv.ts` (Create)
+
+*   **Type / Scope**: osv-scanner report reader.
+*   **Proposed Changes**:
+    *   **Signature:** `readOsv(path, image, digest, exitCode) → ImageScan`.
+    *   The ID, severity and affected-item rules from "Reading osv-scanner's
+        report".
+    *   **Not usable** for an exit code other than 0, 1 or 128, a missing file,
+        or a file that does not parse.
+
+##### 50. `src/sources/images.ts` (Create)
+
+*   **Type / Scope**: The image source.
+*   **Proposed Changes**:
+    *   **Signature:** `scanImages(listPath, config, threshold, tools) → ImageScanResult`.
+        `tools` runs crane, osv-scanner and HTTP fetches. Tests pass a fake.
+    *   Reads and checks the image list, skips `skip`, and assigns components.
+    *   Pulls and scans each image, then lists tags (`crane ls`) or chart
+        versions (`index.yaml`, or `crane ls` for `oci://`) for each release
+        line that has an ID at or above the threshold.
+    *   Scans the candidates and sets the targets, through
+        `release-line.ts`.
+    *   Deletes each tarball after its scan.
+
+##### 51. `src/sources/merge.ts` (Create)
+
+*   **Type / Scope**: One scan result from Mend and images.
+*   **Proposed Changes**: `mergeScans(mend, images) → ScanResult`, with the
+    rules from "Mend and image findings in one scan". It also returns the
+    record's counts: images scanned, candidates scanned, unscored groups.
+
+##### 52. `src/ecosystems/helm.ts` and `src/ecosystems/go.ts` (Create)
+
+*   **Type / Scope**: Two more ecosystems.
+*   **Proposed Changes**:
+    *   `isHelm(root)`, true when there is a `Chart.yaml` outside `.git` and
+        `node_modules`; `helmParagraph`, on `Chart.yaml` and `Chart.lock`,
+        `helm dependency update`, values pins, and checking with
+        `helm template` and `helm lint`.
+    *   `isGo(root)` (`go.mod` at the root) and `goParagraph`, for Mission
+        Control's Mend findings.
+    *   `src/ecosystems/index.ts`: `detect(root)` returns the matching
+        ecosystems and their paragraphs.
+
+##### 53. `src/stages/image-edits.ts` (Create)
+
+*   **Type / Scope**: Plain-code tag edits in the fix stage.
+*   **Proposed Changes**:
+    *   `applyTagTarget(checkout, target, locations) → { files[] } | { handOff: reason }`.
+    *   **YAML:** parse with the `yaml` package (pinned exactly), find the
+        scalar at `path`, and replace only its source range in the file text.
+    *   **Text:** replace the one line equal to `<image>:<from>`.
+    *   It hands off to bob when the path is missing, the scalar's value is not
+        `from`, or the line is not there exactly once.
+
+##### 54. `src/stages/plan.ts` and `src/config.ts` (Modify)
+
+*   **Type / Scope**: The plan stage and its options.
+*   **Proposed Changes**:
+    *   A new option `--images FILE`. Without it, the plan stage works as
+        before, with Mend only.
+    *   With it, it reads `vulnBot.images` from the agent directory, runs
+        `scanImages`, and merges the result with Mend's through `mergeScans`.
+    *   `plan.json` carries the findings with their targets, as it already
+        carries findings.
+
+##### 55. `src/stages/fix.ts` and `src/agent/prompt.ts` (Modify)
+
+*   **Type / Scope**: The fix stage and the prompt.
+*   **Proposed Changes**:
+    *   Use `detect(root)` instead of `isGradle`.
+    *   Apply the plain-code targets first, through `image-edits.ts`.
+    *   Start bob only if any ID has work left. Otherwise write `session.json`
+        with `agent: false` and the plain-code results.
+    *   Merge plain-code and bob result entries, per ID, by the rule in "Who
+        makes the change".
+    *   **Prompt:** wording that names each finding's source instead of
+        always Mend, an image task section with the fixed targets, and the
+        ecosystem paragraphs in turn.
+
+##### 56. `src/stages/publish.ts` (Modify)
+
+*   **Type / Scope**: The publish stage.
+*   **Proposed Changes**:
+    *   With `agent: false`, outcomes come from `result.json` alone.
+    *   Check 8: a `fixed` ID with an image target must report its target's
+        `to`.
+    *   Still imports nothing from `sources/` or `ecosystems/` (G-8).
+
+##### 57. `src/core/render.ts` and `src/core/markers.ts` (Modify)
+
+*   **Type / Scope**: Rendering.
+*   **Proposed Changes**: The image title form, the image part of the status
+    block, and the image rows of the PR table, with the digest. Every cell
+    goes through `tableCell()`, and text from the reports goes in as data.
+
+##### 58. `action/action.yml` (Modify)
+
+*   **Type / Scope**: The composite action.
+*   **Proposed Changes**: A step that installs osv-scanner and crane into
+    `runner.temp`, from their GitHub releases, each checked against a sha256
+    in the action. It runs in the scan-plan job only, and only when the
+    workflow passes `images`.
+
+##### 59. `workflows/vuln-bot.yml` and `src/workflow.test.ts` (Modify)
+
+*   **Type / Scope**: The reference workflow.
+*   **Proposed Changes**:
+    *   A commented-out `REPOSITORY` step for registry logins and
+        `images.txt`, and `--images` passed to the plan stage when that file
+        is set.
+    *   The scan-plan job's `timeout-minutes` goes to 60.
+    *   The fix job's set-up comment mentions `helm` for chart targets.
+    *   The workflow test checks the new step's placement.
+
+##### 60. Phase 6 tests (Create)
+
+*   **Type / Scope**: Unit tests.
+*   **Proposed Changes**:
+
+    | Test file | What it covers |
+    | --- | --- |
+    | `src/core/release-line.test.ts` | The Grafana example: `12.4.17` before `12.5.3`, and `13.x` and `12.5.0-beta1` never. Variants kept (`-ubi`, `-distroless-libc`), the `v` prefix, floating tags dropped. `minor: none`. Chart candidates by `appVersion`, never across a chart major, and the highest chart version for the chosen tag. The tie rule, and refusal when a candidate adds an ID. |
+    | `src/sources/osv.test.ts` | The captured fixtures. CVE alias chosen over GHSA and GO IDs. Several CVE aliases. Score bands, and no score. Exit codes 0, 1, 128 and others. |
+    | `src/sources/images.test.ts` | With fake tools: a skipped image, an image with no component, one repository on several lines, a failed pull making the scan unusable, at most two candidate scans per line. |
+    | `src/sources/merge.test.ts` | The same ID from Mend and an image becomes one finding. `fix.available` false when one image has no target. The fix text changes when a target changes. Either side unusable makes the result unusable. |
+    | `src/stages/image-edits.test.ts` | A YAML scalar replaced with comments and layout kept. A missing path or a different current value handed off. A text line replaced, and a duplicate line handed off. |
+    | `src/stages/fix.test.ts` (extended) | Plain-code targets only: bob is not started, and `agent` is false. Mixed: bob gets only the rest, with fixed targets in the prompt. |
+    | `src/stages/publish.test.ts` (extended) | `agent: false` outcomes. Check 8 refusing a different `to`. |
+    | `src/imports.test.ts` | `release-line.ts` is in `src/core/`, so the existing rules cover it. |
+
+##### 61. `docs/installing.md` (Modify)
+
+*   **Type / Scope**: Installation guide.
+*   **Proposed Changes**: How to write `images.txt`, the registry logins, the
+    `vulnBot.images` settings, and the `helm` set-up in the fix job.
+
+##### 62. `README.md` (Modify)
+
+*   **Type / Scope**: Readme.
+*   **Proposed Changes**: One paragraph on image findings, linking the
+    installation guide.
+
+#### Repository `riptano/mission-control`
+
+##### 63. `.github/workflows/vuln-bot.yml` (Create)
+
+*   **Type / Scope**: The installed workflow.
+*   **Proposed Changes**: A copy of `workflows/vuln-bot.yml`, with:
+    *   the Mend steps from the repository's Mend workflow, if it has one;
+    *   registry logins for Docker Hub and `icr.io`;
+    *   a step that writes `images.txt`: `helm dependency build charts`, then
+        the listing part of `scripts/hauler_airgap_package.sh` run on
+        `charts/` with `scripts/airgap/helm-overrides.yaml`, plus
+        `scripts/airgap/additional-images.txt`;
+    *   Go and `helm` in the fix job.
+
+    The listing part could move into its own script, used by both, so the
+    two lists cannot drift apart.
+
+##### 64. The repository's agent directory (Create)
+
+*   **Type / Scope**: `settings.json` with `vulnBot.images`.
+*   **Proposed Changes**: One component per section of
+    `docs/qa/dependencies-releases/README.md`, as in the example in
+    "Components". The images the repository builds go in `skip`.
+
 ### Verification Plan
 
 *   **Compilation/Build**: There is no build step. `npm run typecheck` must
@@ -2166,6 +2881,22 @@ repository's CI checks that the build and tests pass.
 
     After rollout, a maintainer computes G-4 from the issue and PR markers, as
     G-4 defines.
+*   **E2E for the image amendment**: run on mission-control with
+    `workflow_dispatch`:
+    1.  **`dry-run`.** The summary lists the image IDs at `high` and above,
+        each with its target or the reason it has none. The record shows how
+        many images and candidates were scanned, and how many groups had no
+        score.
+    2.  **`dry-run` again, the same night.** The targets and the fix texts are
+        the same.
+    3.  **`full`, with `ids` set to one ID whose target is a tag.** The patch
+        changes only the pin. bob is not started. One PR with `Fixes #N` and
+        the scanned digest.
+    4.  **`full`, with `ids` set to one ID whose target is a chart.** bob's
+        patch changes `Chart.yaml`, `Chart.lock` and the pin, and the reported
+        `to` equals the target.
+    5.  **After the PR in step 3 is merged,** the next night's scan no longer
+        reports the ID for that image, and its issue stays closed.
 
 --------------------------------------------------------------------------------
 

@@ -10,6 +10,7 @@ import { RETRY_LABEL } from "../core/render.ts";
 import type { Plan } from "../core/schemas.ts";
 import { FakeGitHub } from "../github/fake.ts";
 import { writeFiles } from "../testing/git-repo.ts";
+import { alert } from "../testing/dependabot.ts";
 import { type FakeImageTools, fakeImageTools } from "../testing/image-tools.ts";
 import { runPlanStage } from "./plan.ts";
 
@@ -147,7 +148,7 @@ describe("the plan stage", () => {
     const back = s.gh.addIssue({ title: "[vuln-bot] CVE-2026-102554 (high) in guava-33.4.8-jre.jar", body: encodeIssueMarker({ v: 1, id: "CVE-2026-102554" }), state: "closed" });
     assert.equal(await s.run(), 0);
     assert.equal(s.gh.issue(gone.number).state, "closed");
-    assert.match(s.gh.issue(gone.number).comments[0]!, /no longer reports/);
+    assert.match(s.gh.issue(gone.number).comments[0]!, /no longer reported/);
     assert.equal(s.gh.issue(back.number).state, "open");
     assert.match(s.gh.issue(back.number).body, /vuln-bot:status/);
   });
@@ -197,4 +198,58 @@ describe("the plan stage with images", () => {
   });
 
   test("--ids takes an image's ID", () => assert.deepEqual(parseOptions(["--ids", "image:grafana:12.4.14"], {}).ids, ["IMAGE:GRAFANA:12.4.14"]));
+});
+
+describe("the plan stage with repository settings", () => {
+  function withSettings(vulnBot: unknown, extra: string[] = []) {
+    const dir = mkdtempSync(join(tmpdir(), "vuln-bot-plan-settings-"));
+    writeFiles(dir, { "settings.json": JSON.stringify({ vulnBot }) });
+    return setup(["--mode", "full", "--agent-dir", dir, ...extra]);
+  }
+
+  test("S-2: the configured labels go on every new issue", async () => {
+    const s = withSettings({ issueLabels: ["cve"] });
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.equal(s.gh.issues.length, 2);
+    for (const i of s.gh.issues) assert.deepEqual(i.labels, ["vuln-bot", "cve"]);
+  });
+
+  test("S-3: Dependabot alerts are read page by page, merged by ID, and become fix work", async () => {
+    const s = withSettings({ dependabot: true });
+    s.gh.pageSize = 1;
+    s.gh.dependabotAlerts = [alert({ cve: "CVE-2026-1" }), alert({ cve: "CVE-2026-102554", pkg: "com.google.guava:guava", version: "33.4.8-jre", patched: "33.7.2" })];
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.deepEqual(s.plan().fix.ids, ["CVE-2026-1", "CVE-2026-102554", "CVE-2026-110879"]);
+    assert.equal(s.gh.issues.length, 3, "one issue for the ID both report");
+    assert.deepEqual(s.record().dependabot, { alerts: 2, ids: ["CVE-2026-1", "CVE-2026-102554"] });
+
+    const before = s.gh.writes().length;
+    assert.equal(await s.run(), 0);
+    assert.ok(s.gh.writes().slice(before).every((r) => r.path.endsWith("/labels")), "a second run changes nothing");
+  });
+
+  test("S-3: alerts that cannot be read: no issue changes, not even for Mend's findings", async () => {
+    const s = withSettings({ dependabot: true });
+    s.gh.addIssue({ title: "[vuln-bot] CVE-1 (high) in a.jar", body: encodeIssueMarker({ v: 1, id: "CVE-1" }) });
+    s.gh.faults.push({ method: "GET", path: /dependabot\/alerts$/, status: 403, body: { message: "Resource not accessible by integration" } });
+    assert.equal(await s.run(), 1);
+    assert.deepEqual(s.gh.writes(), []);
+    assert.match(s.record().scan.reason, /vulnerability-alerts: read.*not accessible/);
+  });
+
+  test("the alerts are not asked for unless the setting is on", async () => {
+    const s = setup(["--mode", "full"]);
+    assert.equal(await s.run(), 0);
+    assert.ok(!s.gh.requests.some((r) => r.path.includes("dependabot")));
+  });
+
+  test("S-1: images.severity decides which of an image's IDs count", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vuln-bot-plan-imgsev-"));
+    writeFiles(dir, { "images.txt": "docker.io/a/b:1.0.0\n", "agent/settings.json": JSON.stringify({ vulnBot: { images: { severity: "critical" } } }) });
+    // The fake reports every ID at 7.5, which is high.
+    const s = setup(["--mode", "full", "--severity", "low", "--images", join(dir, "images.txt"), "--agent-dir", join(dir, "agent")], undefined, fakeImageTools({ "docker.io/a/b:1.0.0": ["CVE-2026-1"] }));
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.ok(!s.gh.issues.some((i) => i.title.includes("IMAGE:")));
+    assert.equal(s.record().imageSeverity, "critical");
+  });
 });

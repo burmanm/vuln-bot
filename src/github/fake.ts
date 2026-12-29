@@ -66,6 +66,8 @@ export class FakeGitHub {
   issues: FakeIssue[] = [];
   pulls: FakePull[] = [];
   labels = new Map<string, string>();
+  /** Open Dependabot alerts, as the REST API returns them. */
+  dependabotAlerts: unknown[] = [];
   branches = new Set<string>();
   users = new Map<string, number>([["vuln-bot-app[bot]", 4242]]);
   requests: RecordedRequest[] = [];
@@ -166,6 +168,8 @@ export class FakeGitHub {
 
     if (r.method === "POST" && p === "/graphql") return this.graphql(body);
     if (r.method === "GET" && p === base) return json(200, { default_branch: this.defaultBranch });
+
+    if (r.method === "GET" && p === `${base}/dependabot/alerts` && u.searchParams.get("state") === "open") return this.list(this.dependabotAlerts, u);
 
     if (r.method === "GET" && p === `${base}/issues`) {
       const label = u.searchParams.get("labels");

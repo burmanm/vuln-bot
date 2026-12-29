@@ -10,6 +10,18 @@ import { type AttemptOutcome, type Finding, type FixResultEntry, type ImageInfo,
 
 export const RETRY_LABEL = "vuln-bot/retry-update";
 
+/** Why an ID with a fix is not fix work (S-4). */
+export const MANUAL_FIX = "the fix is a change under .github/, which vuln-bot leaves to a person";
+
+/** Who reports these findings, in a fixed order. */
+export function reporters(findings: readonly Finding[], images = "the image scan"): string[] {
+  return [
+    ...(findings.some((f) => f.image === undefined && f.dependabot?.alone !== true) ? ["Mend"] : []),
+    ...(findings.some((f) => f.dependabot !== undefined) ? ["Dependabot"] : []),
+    ...(findings.some((f) => f.image !== undefined) ? [images] : []),
+  ];
+}
+
 /** What the status block says about the bot's work on an issue. */
 export type IssueStatus =
   | { kind: "no-fix" }
@@ -23,15 +35,17 @@ const OUTCOME_TEXT: Record<AttemptOutcome, string> = {
   "timed-out": "the agent's session timed out or was stopped",
   refused: "the publish job refused the agent's change or could not push it; the run's summary gives the reason",
   declined: "the PR was closed without merging",
-  "not-fixed-after-merge": "the PR was merged, but Mend still reports the vulnerability",
+  "not-fixed-after-merge": "the PR was merged, but the vulnerability is still reported",
 };
 
-/** The same for an image finding, where Mend has no part (I-3). */
+/** The same for an image finding (I-3). */
 const outcomeText = (o: AttemptOutcome, image: boolean): string => (image && o === "not-fixed-after-merge" ? "the PR was merged, but the repository still ships this image version" : OUTCOME_TEXT[o]);
-const retryText = (image: boolean): string => `vuln-bot tries again when ${image ? "there is a newer release to update to" : "Mend's fix text changes"}, or when the label \`${RETRY_LABEL}\` is added.`;
+const retryText = (image: boolean): string => `vuln-bot tries again when ${image ? "there is a newer release to update to" : "the fix text changes"}, or when the label \`${RETRY_LABEL}\` is added.`;
 
 /** Rows of an image's vulnerability table; the body has a size limit, and one image can have hundreds. */
 const MAX_IMAGE_ROWS = 50;
+/** Links to Dependabot alerts; one ID has an alert per manifest. */
+const MAX_ALERT_LINKS = 5;
 
 /** A link to a run, only when it is the https URL the workflow passed. */
 function runLink(runUrl: string | undefined): string {
@@ -52,10 +66,11 @@ function cell(s: string): string {
   return neutralizeMarkers(breakIssueRefs(tableCell(s)));
 }
 
-function statusLine(s: IssueStatus, image: boolean): string {
+function statusLine(s: IssueStatus, image: boolean, manual = false): string {
+  if (manual && s.kind !== "pr-open") return `No PR will come: ${MANUAL_FIX}.`;
   switch (s.kind) {
     case "no-fix":
-      return image ? "There is no update vuln-bot can make for this image version now. It looks again every night." : "No fix is available yet. vuln-bot will try once Mend lists one.";
+      return image ? "There is no update vuln-bot can make for this image version now. It looks again every night." : "No fix is available yet. vuln-bot will try once one is listed.";
     case "fixable":
       return "A fix is available. vuln-bot will try it in its next full run.";
     case "pr-open":
@@ -83,14 +98,21 @@ export function statusBlock(f: Finding, status: IssueStatus): string {
     "### Status",
     "",
     `- **Severity:** ${f.severity} (score ${Number.isFinite(f.score) ? f.score : 0})`,
-    `- **Mend:** ${f.url === "" ? "no link" : codeSpan(f.url)}`,
-    `- **Fix:** ${f.fix.available ? codeSpan(f.fix.text) : "none listed"}${f.fix.available && f.fix.url !== "" ? ` (${codeSpan(f.fix.url)})` : ""}`,
-    `- **vuln-bot:** ${statusLine(status, false)}`,
+    ...(f.dependabot?.alone === true ? [`- **Advisory:** ${f.url === "" ? "no link" : codeSpan(f.url)}`] : [`- **Mend:** ${f.url === "" ? "no link" : codeSpan(f.url)}`]),
+    ...(f.dependabot !== undefined ? [`- **Dependabot:** ${alertLinks(f.dependabot.alerts)}`] : []),
+    `- **Fix:** ${f.fix.available || f.fix.manual === true ? codeSpan(f.fix.text) : "none listed"}${f.fix.available && f.fix.url !== "" ? ` (${codeSpan(f.fix.url)})` : ""}`,
+    `- **vuln-bot:** ${statusLine(status, false, f.fix.manual === true)}`,
     "",
     "| Library |",
     "| --- |",
     ...rows,
   ].join("\n");
+}
+
+function alertLinks(urls: readonly string[]): string {
+  if (urls.length === 0) return "no link";
+  const more = urls.length - MAX_ALERT_LINKS;
+  return `${urls.slice(0, MAX_ALERT_LINKS).map((u) => codeSpan(u)).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
 }
 
 function imageStatusBlock(f: Finding, image: ImageInfo, status: IssueStatus): string {
@@ -122,7 +144,7 @@ export function issueBody(f: Finding, marker: IssueMarker, status: IssueStatus):
   return [
     f.image !== undefined
       ? `The default branch ships ${codeSpan(f.image.ref)}, in which osv-scanner finds the vulnerabilities below. vuln-bot keeps this issue open while the repository ships this version and it has them.`
-      : `Mend reports **${inertLine(f.id)}** in this repository's dependencies on the default branch. vuln-bot keeps this issue open while Mend reports it.`,
+      : `${reporters([f]).join(" and ")} ${f.dependabot?.alone === false ? "report" : "reports"} **${inertLine(f.id)}** in this repository's dependencies on the default branch. vuln-bot keeps this issue open while it is reported.`,
     "",
     `${description}${STATUS_OPEN}`,
     statusBlock(f, status),
@@ -153,7 +175,7 @@ export type StateComment =
 
 /** One comment per state change; each links the run. `image`: the issue is about a shipped image version. */
 export function stateComment(c: StateComment, runUrl: string | undefined, image = false): string {
-  const reports = image ? "the image scan finds vulnerabilities in this shipped image version" : "Mend reports this vulnerability";
+  const reports = image ? "the image scan finds vulnerabilities in this shipped image version" : "this vulnerability is reported";
   const run = runLink(runUrl);
   const sha = (s: string) => `\`${/^[0-9a-f]{7,64}$/.test(s) ? s.slice(0, 12) : "unknown"}\``;
   switch (c.kind) {
@@ -161,10 +183,10 @@ export function stateComment(c: StateComment, runUrl: string | undefined, image 
       return `Opened: ${reports} at ${sha(c.sha)}${run}.`;
     case "reopened":
       return c.mergedPr !== undefined
-        ? `Reopened: ${image ? reports : "Mend still reports this vulnerability"} at ${sha(c.sha)}, after PR #${c.mergedPr} was merged. Recorded as \`not-fixed-after-merge\`${run}.`
+        ? `Reopened: ${image ? reports : "this vulnerability is still reported"} at ${sha(c.sha)}, after PR #${c.mergedPr} was merged. Recorded as \`not-fixed-after-merge\`${run}.`
         : `Reopened: ${reports} again at ${sha(c.sha)}${run}.`;
     case "closed-not-reported":
-      return `Closed: ${image ? "the repository no longer ships this image version, or its scan is clean," : "Mend no longer reports this vulnerability"} at ${sha(c.sha)}${run}.`;
+      return `Closed: ${image ? "the repository no longer ships this image version, or its scan is clean," : "this vulnerability is no longer reported"} at ${sha(c.sha)}${run}.`;
     case "closed-below-threshold":
       return `Closed: the severity is now \`${c.severity}\`, below vuln-bot's threshold${run}.`;
     case "pr-opened":
@@ -200,7 +222,7 @@ export function prBody(results: readonly FixResultEntry[], findings: readonly Fi
   });
   const anyImage = results.some((r) => isImageId(r.id));
   return [
-    `vuln-bot updates dependencies to fix vulnerabilities that ${anyImage ? "Mend or the image scan" : "Mend"} reports on the default branch. A person reviews and merges this PR; the PR's own Mend run and CI check the change.`,
+    `vuln-bot updates dependencies to fix vulnerabilities that ${reporters(findings.filter((f) => results.some((r) => r.id === f.id))).join(" or ") || "the scan"} reports on the default branch. A person reviews and merges this PR; the PR's own Mend run and CI check the change.`,
     "",
     "| ID | Severity | Library | From | To | Issue |",
     "| --- | --- | --- | --- | --- | --- |",

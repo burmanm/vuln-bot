@@ -47,6 +47,8 @@ export const Fix = Type.Object(
     /** Every fix token, trimmed, deduplicated, sorted and joined with ", ". */
     text: Type.String(),
     url: Type.String(),
+    /** There is a fix, but only a person may make it: it is under `.github/` (S-4). `available` is then false. */
+    manual: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
@@ -122,6 +124,8 @@ export const Finding = Type.Object(
     fix: Fix,
     /** Set when the finding is a shipped image version rather than a Mend vulnerability. */
     image: Type.Optional(ImageInfo),
+    /** Set when Dependabot reports the ID; `alone` when Mend does not (S-3). `alerts` are their URLs. */
+    dependabot: Type.Optional(Type.Object({ alerts: Type.Array(Type.String()), alone: Type.Boolean() }, { additionalProperties: false })),
   },
   { additionalProperties: false },
 );
@@ -163,7 +167,7 @@ export const ImageComponent = Type.Object(
 export type ImageComponent = Static<typeof ImageComponent>;
 
 export const ImagesConfig = Type.Object(
-  { skip: Type.Optional(Type.Array(Type.String({ minLength: 1 }))), components: Type.Optional(Type.Record(Type.String(), ImageComponent)) },
+  { severity: Type.Optional(Severity), skip: Type.Optional(Type.Array(Type.String({ minLength: 1 }))), components: Type.Optional(Type.Record(Type.String(), ImageComponent)) },
   { additionalProperties: false },
 );
 export type ImagesConfig = Static<typeof ImagesConfig>;

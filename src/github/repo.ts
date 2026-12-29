@@ -122,6 +122,11 @@ export class Repo {
     }
   }
 
+  /** The open Dependabot alerts, as the API returns them. The token needs `vulnerability-alerts: read`. */
+  async listDependabotAlerts(): Promise<unknown[]> {
+    return this.client.paginate<unknown>(`${this.base}/dependabot/alerts?state=open`);
+  }
+
   async getIssue(number: number): Promise<{ number: number; state: string; title: string; body: string }> {
     const i = await this.client.get<RestIssue>(`${this.base}/issues/${number}`);
     return { number: i.number, state: i.state, title: i.title, body: i.body ?? "" };

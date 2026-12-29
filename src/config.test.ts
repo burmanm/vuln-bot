@@ -28,7 +28,7 @@ describe("agent directories", () => {
       "acp.json": { agents: { other: { command: "/usr/bin/other-agent", env: { A: "1" }, model: "m-1" } } },
     });
     const c = readAgentConfig(repo, { defaultDir: dir(DEFAULT), root: "/r" });
-    assert.deepEqual(c.settings, { fixer: "other", commitPrefix: "chore(deps):", reviewers: ["alice"], limits: { sessionMinutes: 45, idleMinutes: 5 } });
+    assert.deepEqual(c.settings, { fixer: "other", commitPrefix: "chore(deps):", reviewers: ["alice"], issueLabels: [], dependabot: false, limits: { sessionMinutes: 45, idleMinutes: 5 } });
     assert.deepEqual(Object.keys(c.agents).sort(), ["bob", "other"]);
     assert.deepEqual(c.fixer, { command: "/usr/bin/other-agent", env: { A: "1" }, model: "m-1" });
   });
@@ -128,4 +128,19 @@ test("vulnBot.images: checked before anything runs", () => {
     ...["../v.yaml", "/etc/v.yaml", ".github/x.yml", "a/.git/config"].map((file): [unknown, RegExp] => [{ components: { b: { ...tag, tags: [{ file }] } } }, /not a path inside/]),
   ];
   for (const [images, why] of bad) assert.throws(() => read(images), why);
+});
+
+test("vulnBot.issueLabels, dependabot and images.severity", () => {
+  const read = (vulnBot: unknown) => {
+    const dir = mkdtempSync(join(tmpdir(), "vuln-bot-settings-"));
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ vulnBot }));
+    return readAgentConfig(dir).settings;
+  };
+  const s = read({ issueLabels: ["cve", "cve", "area: deps"], dependabot: true, images: { severity: "critical" } });
+  assert.deepEqual(s.issueLabels, ["cve", "area: deps"]);
+  assert.equal(s.dependabot, true);
+  assert.equal(s.images?.severity, "critical");
+  for (const issueLabels of ["cve", [""], [" cve"], ["a,b"], ["a\nb"], ["x".repeat(51)], [1], ["vuln-bot/retry-update"], ["Vuln-Bot"], Array.from({ length: 11 }, (_, i) => `l${i}`)]) assert.throws(() => read({ issueLabels }), /issueLabels/, JSON.stringify(issueLabels));
+  assert.throws(() => read({ dependabot: "yes" }), /dependabot must be true or false/);
+  assert.throws(() => read({ images: { severity: "urgent" } }), /vulnBot\.images is not valid/);
 });

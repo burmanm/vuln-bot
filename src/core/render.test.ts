@@ -30,6 +30,7 @@ const SINKS: Record<string, { render: (s: string) => string; marker: "issue" | "
   "issue body, library file": { render: (s) => issueBody(finding({ libraries: [{ file: s, sha1: "", dependencyFiles: [] }] }), MARKER, { kind: "no-fix" }), marker: "issue" },
   "issue body, Mend url": { render: (s) => issueBody(finding({ url: s }), MARKER, { kind: "fixable" }), marker: "issue" },
   "issue body, fix text and url": { render: (s) => issueBody(finding({ fix: { available: true, text: s, url: s } }), MARKER, { kind: "fixable" }), marker: "issue" },
+  "issue body, Dependabot alert links": { render: (s) => issueBody(finding({ url: s, dependabot: { alerts: [s, s], alone: true } }), MARKER, { kind: "fixable" }), marker: "issue" },
   "issue body, id": { render: (s) => issueBody(finding({ id: s }), MARKER, { kind: "fixable" }), marker: "issue" },
   "updated issue body": { render: (s) => updatedIssueBody("Kept.\n", finding({ description: s, fix: { available: true, text: s, url: "" } }), MARKER, { kind: "fixable" }), marker: "issue" },
   "attempt comment, note": { render: (s) => stateComment({ kind: "attempt", outcome: "not-fixed", note: s }, undefined), marker: "none" },
@@ -108,6 +109,18 @@ describe("issues", () => {
     assert.doesNotMatch(body, /server\/build\.gradle/);
     assert.match(body, /\*\*Fix:\*\* `com\.google\.guava:guava:33\.7\.2`/);
     assert.deepEqual(decodeIssueMarker(body), MARKER);
+  });
+
+  test("who reports it: Mend, Dependabot or both", () => {
+    const alert = "https://github.test/o/r/security/dependabot/1";
+    const alone = issueBody(finding({ url: "https://github.com/advisories/GHSA-1", dependabot: { alerts: [alert], alone: true } }), MARKER, { kind: "fixable" });
+    assert.match(alone, /^Dependabot reports \*\*/);
+    assert.match(alone, /\*\*Advisory:\*\* .*\n- \*\*Dependabot:\*\* `https/);
+    assert.doesNotMatch(alone, /Mend/);
+    const both = issueBody(finding({ dependabot: { alerts: Array.from({ length: 7 }, () => alert), alone: false } }), MARKER, { kind: "fixable" });
+    assert.match(both, /^Mend and Dependabot report \*\*/);
+    assert.match(both, /\*\*Mend:\*\*[\s\S]*\*\*Dependabot:\*\*.* and 2 more/);
+    assert.match(prBody([result()], [finding({ dependabot: { alerts: [], alone: true } })], {}, PR_MARKER), /vulnerabilities that Dependabot reports/);
   });
 
   test("each status", () => {

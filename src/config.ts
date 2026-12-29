@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Value } from "typebox/value";
+import { BOT_LABEL } from "./core/planner.ts";
 import { canonicalId, ImagesConfig, type Mode, MODES, schemaErrors, SEVERITIES, type Severity } from "./core/schemas.ts";
 
 /** The vuln-bot install root (the directory holding package.json and node_modules). */
@@ -165,6 +166,10 @@ export interface Settings {
   fixer: string;
   commitPrefix: string;
   reviewers: string[];
+  /** Labels for the issues vuln-bot opens, next to its own (S-2). */
+  issueLabels: string[];
+  /** Read the repository's open Dependabot alerts next to the Mend report (S-3). */
+  dependabot: boolean;
   limits: { sessionMinutes: number; idleMinutes: number };
   /** The images the repository ships and how each is updated (I-8). */
   images?: ImagesConfig;
@@ -177,7 +182,7 @@ export interface AgentConfig {
   fixer: AcpAgentConfig;
 }
 
-export const DEFAULT_SETTINGS: Settings = { fixer: "bob", commitPrefix: "chore(deps):", reviewers: [], limits: { sessionMinutes: 45, idleMinutes: 20 } };
+export const DEFAULT_SETTINGS: Settings = { fixer: "bob", commitPrefix: "chore(deps):", reviewers: [], issueLabels: [], dependabot: false, limits: { sessionMinutes: 45, idleMinutes: 20 } };
 
 const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -278,6 +283,16 @@ function validSettings(v: Record<string, unknown>): Settings {
   if (v.reviewers !== undefined) {
     if (!Array.isArray(v.reviewers) || !v.reviewers.every((r) => typeof r === "string" && /^[A-Za-z0-9-]{1,39}$/.test(r))) throw new UsageError("vulnBot.reviewers must be a list of GitHub logins");
     s.reviewers = v.reviewers as string[];
+  }
+  if (v.issueLabels !== undefined) {
+    // GitHub's limit is 50 characters. vuln-bot's own labels steer it, so a setting must not put them on every issue.
+    const valid = (l: unknown): l is string => typeof l === "string" && l.trim() === l && l !== "" && l.length <= 50 && !/[\r\n,]/.test(l) && !l.toLowerCase().startsWith(BOT_LABEL);
+    if (!Array.isArray(v.issueLabels) || v.issueLabels.length > 10 || !v.issueLabels.every(valid)) throw new UsageError(`vulnBot.issueLabels must be a list of at most 10 label names, none starting with ${BOT_LABEL}`);
+    s.issueLabels = [...new Set(v.issueLabels)];
+  }
+  if (v.dependabot !== undefined) {
+    if (typeof v.dependabot !== "boolean") throw new UsageError("vulnBot.dependabot must be true or false");
+    s.dependabot = v.dependabot;
   }
   if (v.images !== undefined) s.images = validImages(v.images);
   const limits = v.limits;

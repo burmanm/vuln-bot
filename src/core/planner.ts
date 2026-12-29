@@ -7,7 +7,7 @@
  * It never refers to Mend or Gradle (G-8): a scan is a list of Findings.
  */
 import { fixTextKey, issueTitle, titleId } from "./markers.ts";
-import { type IssueStatus, issueBody, RETRY_LABEL, type StateComment, stateComment, updatedIssueBody } from "./render.ts";
+import { type IssueStatus, issueBody, MANUAL_FIX, RETRY_LABEL, type StateComment, stateComment, updatedIssueBody } from "./render.ts";
 import { type AttemptOutcome, atLeast, canonicalId, type Finding, type IssueMarker, isImageId, type LastAttempt, type Mode, type Severity, type UsableScan } from "./schemas.ts";
 
 export const BOT_LABEL = "vuln-bot";
@@ -35,6 +35,10 @@ export interface BotIssue {
 
 export interface PlanConfig {
   severity: Severity;
+  /** The threshold for image findings; `severity` when not set (S-1). */
+  imageSeverity?: Severity;
+  /** Labels for the issues opened in this run, next to `vuln-bot` (S-2). */
+  issueLabels?: readonly string[];
   mode: Mode;
   /** Limit every action and the fix work to these IDs. */
   onlyIds?: readonly string[];
@@ -52,7 +56,7 @@ export type NoteKind = "conflicting" | "merge-state-unknown" | "obsolete";
 
 export type Action =
   | { kind: "ensure-labels"; labels: string[]; reason: string }
-  | { kind: "open-issue"; id: string; title: string; body: string; comment: string; reason: string }
+  | { kind: "open-issue"; id: string; title: string; body: string; labels: string[]; comment: string; reason: string }
   | { kind: "reopen-issue"; id: string; number: number; title?: string; body?: string; comment: string; reason: string }
   | { kind: "update-issue"; id: string; number: number; title?: string; body?: string; reason: string }
   | { kind: "close-issue"; id: string; number: number; comment: string; reason: string }
@@ -112,7 +116,8 @@ export function plan(input: PlanInput): PlanResult {
   const issues = indexIssues(input.issues);
   const comment = (id: string, c: StateComment) => stateComment(c, run.url, isImageId(id));
 
-  const actions: Action[] = [{ kind: "ensure-labels", labels: [BOT_LABEL, RETRY_LABEL], reason: "the labels the plan stage uses" }];
+  const issueLabels = [...new Set([BOT_LABEL, ...(config.issueLabels ?? [])])];
+  const actions: Action[] = [{ kind: "ensure-labels", labels: [...issueLabels, RETRY_LABEL], reason: "the labels the plan stage uses" }];
   const fixIds: string[] = [];
   const fixReasons: Record<string, string> = {};
   const retryLabelSeen: string[] = [];
@@ -122,7 +127,8 @@ export function plan(input: PlanInput): PlanResult {
   for (const id of ids) {
     const f = findings.get(id);
     const issue = issues.get(id);
-    const reported = f !== undefined && atLeast(f.severity, config.severity);
+    const threshold = isImageId(id) ? (config.imageSeverity ?? config.severity) : config.severity;
+    const reported = f !== undefined && atLeast(f.severity, threshold);
     if (issue !== undefined) issueNumbers[id] = issue.number;
 
     if (issue === undefined) {
@@ -133,6 +139,7 @@ export function plan(input: PlanInput): PlanResult {
         id,
         title: issueTitle(f),
         body: issueBody(f, marker, f.fix.available ? { kind: "fixable" } : { kind: "no-fix" }),
+        labels: issueLabels,
         comment: comment(id, { kind: "opened", sha: scan.sha }),
         reason: `reported at ${f.severity}, no bot issue yet`,
       });
@@ -154,7 +161,7 @@ export function plan(input: PlanInput): PlanResult {
           id,
           number: issue.number,
           comment: below ? comment(id, { kind: "closed-below-threshold", severity: f.severity }) : comment(id, { kind: "closed-not-reported", sha: scan.sha }),
-          reason: below ? `severity is now ${f.severity}, below the threshold ${config.severity}` : `no longer reported at ${scan.sha}`,
+          reason: below ? `severity is now ${f.severity}, below the threshold ${threshold}` : `no longer reported at ${scan.sha}`,
         });
         if (prOpen) actions.push({ kind: "note-pr", id, number: issue.number, pr: pr.number, note: "obsolete", reason: `PR #${pr.number} is open, but its vulnerability is no longer reported` });
       }
@@ -230,7 +237,7 @@ export function plan(input: PlanInput): PlanResult {
   /** Fix-work rules 1-3 (design: "Fix work"). */
   function decideFix(id: string, f: Finding, marker: IssueMarker | undefined, pr: BotPr | undefined, labelled: boolean): void {
     if (!f.fix.available) {
-      fixReasons[id] = "no fix available";
+      fixReasons[id] = f.fix.manual === true ? MANUAL_FIX : "no fix available";
       return;
     }
     if (pr?.state === "OPEN") {
@@ -240,7 +247,7 @@ export function plan(input: PlanInput): PlanResult {
     const last = marker?.lastAttempt;
     let why: string;
     if (last === undefined) why = "no recorded attempt";
-    else if (last.fixText !== fixTextKey(f.fix.text)) why = `${isImageId(id) ? "the image's update" : "Mend's fix text"} changed since the last attempt`;
+    else if (last.fixText !== fixTextKey(f.fix.text)) why = `${isImageId(id) ? "the image's update" : "the fix text"} changed since the last attempt`;
     else if (labelled) why = `the issue has the label ${RETRY_LABEL}`;
     else {
       fixReasons[id] = `last attempt ${last.outcome}; waiting for a new fix text or the label ${RETRY_LABEL}`;

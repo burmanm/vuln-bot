@@ -77,7 +77,7 @@ Variables:
 | --- | --- | --- |
 | `VULN_BOT_APP_CLIENT_ID` | The App's client ID (`create-github-app-token` no longer takes the App ID) | required |
 | `VULN_BOT_MODE` | The mode of scheduled runs: `dry-run`, `issues` or `full`. Unset, scheduled runs skip | unset |
-| `VULN_BOT_SEVERITY` | The lowest severity that gets an issue | `high` |
+| `VULN_BOT_SEVERITY` | The lowest severity that gets an issue; images can have their own (`vulnBot.images.severity`) | `high` |
 | `VULN_BOT_AGENT_DIR` | The repository's agent directory, merged over vuln-bot's default | none |
 
 ### The repository's agent directory (optional)
@@ -95,6 +95,8 @@ the defaults key by key, and its agents over the default agents by name:
 | `vulnBot.fixer` | `bob`: the agent in `acp.json` the fix job starts |
 | `vulnBot.commitPrefix` | `chore(deps):` |
 | `vulnBot.reviewers` | none |
+| `vulnBot.issueLabels` | none: labels for the issues vuln-bot opens, next to `vuln-bot`. Missing ones are created; issues that already exist are not relabelled |
+| `vulnBot.dependabot` | `false`: read the open Dependabot alerts too, see [Dependabot alerts](#dependabot-alerts-optional) |
 | `vulnBot.limits.sessionMinutes` | 45 |
 | `vulnBot.limits.idleMinutes` | 20 |
 
@@ -127,6 +129,24 @@ publish job refuse it.
 
 **Keep the repository's own Mend workflow.** It is the check that runs on
 bot PRs and shows that the fixed IDs are gone.
+
+### Dependabot alerts (optional)
+
+vuln-bot can also read the repository's open Dependabot alerts. It merges them
+with Mend's findings by ID, so a vulnerability both report has one issue.
+
+1. Enable Dependabot alerts in the repository's settings. Dependabot security
+   updates can stay off: vuln-bot opens the PRs.
+2. Give the scan-plan job `vulnerability-alerts: read`.
+3. Set `vulnBot.dependabot` to `true` in the agent directory's `settings.json`.
+
+- An alert has an issue when its severity is at or above `VULN_BOT_SEVERITY`,
+  and fix work when GitHub names a patched version.
+- An alert for a file under `.github/`, such as an action in a workflow, gets
+  an issue but no PR: vuln-bot never changes that directory.
+- Dismissing an alert on GitHub closes its issue in the next run, unless Mend
+  reports the ID too.
+- When the alerts cannot be read, the run fails and no issue changes.
 
 ### Images (optional)
 
@@ -165,6 +185,7 @@ with a vulnerability at the threshold gets one issue
 
 | Setting | Meaning |
 | --- | --- |
+| `severity` | The lowest severity that counts for images; `VULN_BOT_SEVERITY` when not set |
 | `skip` | Repositories that are not scanned, such as the images this repository builds |
 | `images` | The component's image repositories, without a tag |
 | `tags` | Where the tag is pinned: a dotted `path` in a YAML `file`, or a `file` with one image reference per line |
@@ -205,11 +226,11 @@ A manual run on a branch other than the default branch is always `dry-run`.
 - To retry a blocked ID (after `not-fixed`, `timed-out`, `refused`,
   `declined` or `not-fixed-after-merge`), add the label
   `vuln-bot/retry-update` to its issue. vuln-bot removes it once it records
-  the next attempt. It also retries when Mend's fix text changes.
+  the next attempt. It also retries when the fix text changes.
 - When a bot PR conflicts with the default branch, merge the default branch
   into it by hand; the job summary lists conflicting bot PRs.
-- To stop tracking an ID, add it to Mend's bypass list; vuln-bot has no
-  "won't fix" state.
+- To stop tracking an ID, add it to Mend's bypass list, and dismiss its
+  Dependabot alert if there is one; vuln-bot has no "won't fix" state.
 - Each run uploads its records (`vuln-bot-record-*`, 30 days) and the fix
   job's files (`vuln-bot-fix`, 7 days).
 

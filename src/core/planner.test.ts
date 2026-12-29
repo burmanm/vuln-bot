@@ -69,7 +69,7 @@ describe("the rules table", () => {
     const open = only(r, "open-issue");
     assert.equal(open.title, "[vuln-bot] CVE-1 (high) in a-1.0.jar");
     assert.deepEqual(decodeIssueMarker(open.body), { v: 1, id: "CVE-1" });
-    assert.match(open.comment, /Opened: Mend reports this vulnerability at `dddddddddddd`/);
+    assert.match(open.comment, /Opened: this vulnerability is reported at `dddddddddddd`/);
     assert.deepEqual(r.fix.ids, ["CVE-1"]);
     assert.deepEqual(r.issueNumbers, {});
   });
@@ -92,7 +92,7 @@ describe("the rules table", () => {
   test("in scan, issue closed, any other case: reopen", () => {
     const r = run([finding("CVE-1")], [issue("CVE-1", { state: "CLOSED" })]);
     assert.deepEqual(kinds(r), ["reopen-issue:CVE-1"]);
-    assert.match(only(r, "reopen-issue").comment, /reports this vulnerability again/);
+    assert.match(only(r, "reopen-issue").comment, /this vulnerability is reported again/);
     assert.deepEqual(r.fix.ids, ["CVE-1"]);
   });
 
@@ -144,7 +144,7 @@ describe("the rules table", () => {
   test("not in scan, issue open: close it; an open PR is listed as obsolete", () => {
     const r = run([], [issue("CVE-1", { pr: { state: "OPEN" } })]);
     assert.deepEqual(kinds(r), ["close-issue:CVE-1", "note-pr:CVE-1"]);
-    assert.match(only(r, "close-issue").comment, /no longer reports this vulnerability at `dddddddddddd`/);
+    assert.match(only(r, "close-issue").comment, /this vulnerability is no longer reported at `dddddddddddd`/);
     assert.equal(only(r, "note-pr").note, "obsolete");
     assert.deepEqual(r.fix.ids, []);
   });
@@ -270,4 +270,32 @@ test("a merged PR on an open issue is recorded without a reopen", () => {
   assert.deepEqual(kinds(r), ["record-attempt:CVE-1"]);
   assert.match(only(r, "record-attempt").comment ?? "", /not-fixed-after-merge/);
   assert.ok(encodeIssueMarker(decodeIssueMarker(only(r, "record-attempt").body)!));
+});
+
+describe("settings of the issues", () => {
+  const image = (severity: Severity): Finding => ({ ...finding("IMAGE:A:1", severity), libraries: [], image: { ref: "r/a:1", repository: "r/a", tag: "1", digest: "", vulnerabilities: [] } });
+
+  test("S-1: images have their own threshold, in both directions", () => {
+    const medium: PlanConfig = { severity: "medium", imageSeverity: "high", mode: "full" };
+    assert.deepEqual(kinds(run([finding("CVE-1", "medium"), image("medium")], [], medium)), ["open-issue:CVE-1"]);
+    assert.deepEqual(kinds(run([finding("CVE-1", "medium"), image("medium")], [], { severity: "high", imageSeverity: "medium", mode: "full" })), ["open-issue:IMAGE:A:1"]);
+    assert.deepEqual(kinds(run([image("medium")], [], { severity: "medium", mode: "full" })), ["open-issue:IMAGE:A:1"], "without one, the same threshold");
+    const r = run([image("medium")], [issue("IMAGE:A:1", { f: image("high") })], medium);
+    assert.match(only(r, "close-issue").reason, /below the threshold high/);
+  });
+
+  test("S-2: the configured labels are created and go on new issues only", () => {
+    const r = run([finding("CVE-1"), finding("CVE-2")], [issue("CVE-2")], { ...FULL, issueLabels: ["cve"] });
+    assert.deepEqual(only(r, "ensure-labels").labels, ["vuln-bot", "cve", RETRY_LABEL]);
+    assert.deepEqual(only(r, "open-issue").labels, ["vuln-bot", "cve"]);
+    assert.deepEqual(kinds(r), ["open-issue:CVE-1"], "an existing issue is not relabelled");
+  });
+
+  test("S-4: a fix only a person may make is an issue, never fix work", () => {
+    const f: Finding = { ...finding("CVE-1"), fix: { available: false, text: "a/b 6.0.0", url: "", manual: true } };
+    const r = run([f], []);
+    assert.deepEqual(r.fix.ids, []);
+    assert.match(r.fixReasons["CVE-1"]!, /\.github/);
+    assert.match(only(r, "open-issue").body, /\*\*Fix:\*\* `a\/b 6\.0\.0`[\s\S]*No PR will come/);
+  });
 });

@@ -2,7 +2,8 @@
 
 *   **Author:** Michael Burman
 *   **Status:** Proposed (revised after Goldfish review). Amended 2026-12-17
-    with image findings (I-1 to I-14).
+    with image findings (I-1 to I-14), and on 2026-12-29 with Dependabot
+    alerts and two settings (S-1 to S-4).
 *   **Date:** 2026-11-27
 
 --------------------------------------------------------------------------------
@@ -284,6 +285,10 @@ For the image amendment:
 | I-12 | Images the repository builds itself are not scanned. Mend covers their code dependencies. | image amendment |
 | I-13 | osv-scanner and crane are installed by the action, pinned by version and sha256. Images are pulled with crane and scanned as archives, with no Docker daemon. | image amendment |
 | I-14 | Plain code's image updates count even when bob's session failed on other IDs, or when none ran. Publish refuses the change when an image's reported `to` differs from its target. | image amendment, revised by the prototype |
+| S-1 | Images can have their own severity threshold, `vulnBot.images.severity`; without it, the run's applies to both. A lower threshold for libraries must not make I-7 reject image updates over Medium IDs. | user, 2026-12-29 |
+| S-2 | `vulnBot.issueLabels` go on the issues vuln-bot opens, not on existing issues or on PRs. | user, 2026-12-29 |
+| S-3 | The open Dependabot alerts are an optional third finding source, `vulnBot.dependabot`. They are merged with Mend's findings by ID. If they cannot be read, the scan is unusable (as I-1). | user, 2026-12-29 |
+| S-4 | An ID with an alert under `.github/` gets an issue that names the fixed version, but is never fix work, because no patch may touch that directory. | source amendment |
 
 ## Risks & Mitigations
 
@@ -1009,6 +1014,25 @@ v1 has one source (`src/sources/mend.ts`) and one ecosystem
 (`src/ecosystems/gradle.ts`). To add Go, add a `go.ts` with its detection rule
 and prompt paragraph. To add a new input (PSIRT, advisories), add a reader that
 returns a Scan result. Neither change touches the planner or the publisher.
+
+### Dependabot alerts (amendment, S-3 and S-4)
+
+`Repo.listDependabotAlerts` reads the open alerts with the scan-plan job's
+`GITHUB_TOKEN`, which needs `vulnerability-alerts: read`.
+`src/sources/dependabot.ts` turns them into findings and merges them with
+Mend's, before the image findings are added:
+
+*   **ID:** the alert's CVE, or its GHSA ID when it has none.
+*   **Severity and score:** the highest of the two sources.
+*   **Libraries:** one that both name is listed once, with the build files of
+    both.
+*   **Fix text:** the tokens of both sources, so a new fixed version in either
+    retries a blocked ID (U-11).
+*   **`fix.available`:** Mend has a fix, or every alert of the ID has a patched
+    version. S-4 overrides both.
+
+This does not reopen Alternative B: Mend stays the compliance list, and
+vuln-bot, not Dependabot, makes the change.
 
 ### Image findings (amendment, I-1 to I-14)
 

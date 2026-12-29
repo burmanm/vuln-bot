@@ -137,7 +137,8 @@ export function branchName(ids: readonly string[], runId: string): string {
 }
 
 /** `[vuln-bot] <id> (<severity>) in <first file>[ and <n> more]`. */
-export function issueTitle(f: Pick<Finding, "id" | "severity" | "libraries">): string {
+export function issueTitle(f: Pick<Finding, "id" | "severity" | "libraries" | "image">): string {
+  if (f.image !== undefined) return `${TITLE_PREFIX} ${f.id} (${f.severity}) in ${f.image.repository}`;
   const first = f.libraries[0]?.file ?? "an unknown library";
   const more = f.libraries.length > 1 ? ` and ${f.libraries.length - 1} more` : "";
   return `${TITLE_PREFIX} ${f.id} (${f.severity}) in ${first.replace(/[\r\n]+/g, " ")}${more}`;

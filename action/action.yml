@@ -37,6 +37,10 @@ inputs:
     description: mend-results.json (plan)
     required: false
     default: ""
+  images:
+    description: The images the repository ships, one reference per line; scanned with osv-scanner (plan)
+    required: false
+    default: ""
   plan:
     description: plan.json (written by plan, read by fix and publish)
     required: false
@@ -82,6 +86,30 @@ runs:
       working-directory: ${{ github.action_path }}/..
       run: npm ci --ignore-scripts --no-audit --no-fund
 
+    # Item 58, I-13: pinned by version and sha256, and only when images are scanned.
+    - name: Install crane and osv-scanner
+      id: tools
+      if: inputs.images != ''
+      shell: bash
+      run: |
+        case "$(uname -m)" in
+          x86_64)
+            crane_arch=x86_64 crane_sha=0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+            osv_arch=amd64 osv_sha=57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f ;;
+          aarch64)
+            crane_arch=arm64 crane_sha=898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110
+            osv_arch=arm64 osv_sha=883a9bd165b837e92a745ec87d7a307d663420009f553d1a78415a399a7d63fc ;;
+          *) echo "no pinned crane and osv-scanner for $(uname -m)" >&2; exit 1 ;;
+        esac
+        dir="$RUNNER_TEMP/vuln-bot/tools"
+        mkdir -p "$dir"
+        curl -fsSL --retry 3 -o "$dir/crane.tar.gz" "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_$crane_arch.tar.gz"
+        curl -fsSL --retry 3 -o "$dir/osv-scanner" "https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_$osv_arch"
+        printf '%s  %s\n' "$crane_sha" "$dir/crane.tar.gz" "$osv_sha" "$dir/osv-scanner" | sha256sum --check --strict
+        tar -xzf "$dir/crane.tar.gz" -C "$dir" crane
+        chmod +x "$dir/crane" "$dir/osv-scanner"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
     - name: Run the stage
       id: run
       shell: bash
@@ -96,12 +124,17 @@ runs:
         IN_SEVERITY: ${{ inputs.severity }}
         IN_AGENT_DIR: ${{ inputs.agent-dir }}
         IN_REPORT: ${{ inputs.report }}
+        IN_IMAGES: ${{ inputs.images }}
+        TOOLS_DIR: ${{ steps.tools.outputs.dir }}
         IN_PLAN: ${{ inputs.plan }}
         IN_FIX_DIR: ${{ inputs.fix-dir }}
         IN_SHA: ${{ inputs.sha }}
         IN_ON_DEFAULT_BRANCH: ${{ inputs.on-default-branch }}
         IN_DEADLINE: ${{ inputs.deadline }}
       run: |
+        if [ -n "$TOOLS_DIR" ]; then
+          export VULN_BOT_CRANE="$TOOLS_DIR/crane" VULN_BOT_OSV_SCANNER="$TOOLS_DIR/osv-scanner"
+        fi
         node "$VULN_BOT_ROOT/src/cli/main.ts" launch "$IN_STAGE" \
           --checkout "$GITHUB_WORKSPACE" \
           --repo "$GITHUB_REPOSITORY" \
@@ -112,6 +145,7 @@ runs:
           --severity "$IN_SEVERITY" \
           --agent-dir "$IN_AGENT_DIR" \
           --report "$IN_REPORT" \
+          --images "$IN_IMAGES" \
           --plan "$IN_PLAN" \
           --fix-dir "$IN_FIX_DIR" \
           --sha "$IN_SHA" \

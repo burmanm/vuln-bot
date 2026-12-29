@@ -109,3 +109,23 @@ test("the shipped agent directory starts bob from this install", () => {
   assert.match(c.fixer.args![0]!, /node_modules\/@ibm\/bob\/dist\/bob\.js$/);
   assert.deepEqual(c.fixer.args!.slice(1), ["acp", "--accept-license", "--disable-mcp", "--log-level", "warn"]);
 });
+
+test("vulnBot.images: checked before anything runs", () => {
+  const read = (images: unknown) => {
+    const dir = mkdtempSync(join(tmpdir(), "vuln-bot-images-config-"));
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ vulnBot: { images } }));
+    return readAgentConfig(dir).settings.images;
+  };
+  const tag = { images: ["a/b"], tags: [{ file: "v.yaml", path: "x" }], patch: "tag", minor: "none" };
+  assert.deepEqual(read({ skip: ["a/own"], components: { b: tag } }), { skip: ["a/own"], components: { b: tag } });
+  const bad: Array<[unknown, RegExp]> = [
+    [{ components: { b: { ...tag, minor: "major" } } }, /not valid/],
+    [{ components: { b: { ...tag, tags: undefined } } }, /"tag" needs "tags"/],
+    [{ components: { b: { ...tag, minor: "chart" } } }, /"chart" needs "chart"/],
+    [{ components: { b: tag, c: tag } }, /already in the component b/],
+    [{ components: { b: { ...tag, tagPattern: "(" } } }, /not a regular expression/],
+    [{ components: { b: { ...tag, tagPattern: "1" } } }, /named groups/],
+    ...["../v.yaml", "/etc/v.yaml", ".github/x.yml", "a/.git/config"].map((file): [unknown, RegExp] => [{ components: { b: { ...tag, tags: [{ file }] } } }, /not a path inside/]),
+  ];
+  for (const [images, why] of bad) assert.throws(() => read(images), why);
+});

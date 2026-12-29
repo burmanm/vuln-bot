@@ -40,7 +40,7 @@ jobs:
     # Scheduled runs do nothing until VULN_BOT_MODE is set.
     if: github.event_name != 'schedule' || vars.VULN_BOT_MODE != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       issues: write
@@ -90,6 +90,11 @@ jobs:
             --export-results "$RUNNER_TEMP/vuln-bot/mend-results.json" \
             --non-interactive
 
+      # REPOSITORY, optional: a repository that ships container images logs in to
+      # their registries and writes them to images.txt here, one reference with a
+      # tag per line, then sets the plan step's images input to
+      # ${{ runner.temp }}/vuln-bot/images.txt (docs/installing.md, "Images").
+
       - name: Plan
         id: plan
         uses: VULN_BOT_OWNER/vuln-bot/action@0000000000000000000000000000000000000000 # set to a vuln-bot commit
@@ -101,6 +106,7 @@ jobs:
           severity: ${{ vars.VULN_BOT_SEVERITY || 'high' }}
           agent-dir: ${{ vars.VULN_BOT_AGENT_DIR }}
           report: ${{ runner.temp }}/vuln-bot/mend-results.json
+          images: ""
           plan: ${{ runner.temp }}/vuln-bot/plan/plan.json
           sha: ${{ steps.sha.outputs.sha }}
           on-default-branch: ${{ github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch }}

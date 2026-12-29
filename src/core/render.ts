@@ -6,7 +6,7 @@
  */
 import { breakIssueRefs, codeSpan, safeLine, safeSummary, safeText, tableCell } from "./markdown.ts";
 import { encodeIssueMarker, encodePrMarker, neutralizeMarkers, replaceMarkerLine, replaceStatusBlock, STATUS_CLOSE, STATUS_OPEN } from "./markers.ts";
-import type { AttemptOutcome, Finding, FixResultEntry, IssueMarker, PrMarker, Severity } from "./schemas.ts";
+import { type AttemptOutcome, type Finding, type FixResultEntry, type ImageInfo, type IssueMarker, isImageId, type PrMarker, type Severity } from "./schemas.ts";
 
 export const RETRY_LABEL = "vuln-bot/retry-update";
 
@@ -25,6 +25,13 @@ const OUTCOME_TEXT: Record<AttemptOutcome, string> = {
   declined: "the PR was closed without merging",
   "not-fixed-after-merge": "the PR was merged, but Mend still reports the vulnerability",
 };
+
+/** The same for an image finding, where Mend has no part (I-3). */
+const outcomeText = (o: AttemptOutcome, image: boolean): string => (image && o === "not-fixed-after-merge" ? "the PR was merged, but the repository still ships this image version" : OUTCOME_TEXT[o]);
+const retryText = (image: boolean): string => `vuln-bot tries again when ${image ? "there is a newer release to update to" : "Mend's fix text changes"}, or when the label \`${RETRY_LABEL}\` is added.`;
+
+/** Rows of an image's vulnerability table; the body has a size limit, and one image can have hundreds. */
+const MAX_IMAGE_ROWS = 50;
 
 /** A link to a run, only when it is the https URL the workflow passed. */
 function runLink(runUrl: string | undefined): string {
@@ -45,20 +52,20 @@ function cell(s: string): string {
   return neutralizeMarkers(breakIssueRefs(tableCell(s)));
 }
 
-function statusLine(s: IssueStatus): string {
+function statusLine(s: IssueStatus, image: boolean): string {
   switch (s.kind) {
     case "no-fix":
-      return "No fix is available yet. vuln-bot will try once Mend lists one.";
+      return image ? "There is no update vuln-bot can make for this image version now. It looks again every night." : "No fix is available yet. vuln-bot will try once Mend lists one.";
     case "fixable":
       return "A fix is available. vuln-bot will try it in its next full run.";
     case "pr-open":
       return `PR #${s.pr} is open for this vulnerability.`;
     case "attempt": {
       const pr = s.pr !== undefined ? ` (PR #${s.pr})` : "";
-      const why = `Last attempt${pr}: ${s.outcome}, ${OUTCOME_TEXT[s.outcome]}.`;
+      const why = `Last attempt${pr}: ${s.outcome}, ${outcomeText(s.outcome, image)}.`;
       return s.retrying
         ? `${why} vuln-bot will try again.`
-        : `${why} vuln-bot tries again when Mend's fix text changes, or when the label \`${RETRY_LABEL}\` is added.`;
+        : `${why} ${retryText(image)}`;
     }
   }
 }
@@ -70,6 +77,7 @@ function statusLine(s: IssueStatus): string {
  * and every difference here rewrites the issue (item 9).
  */
 export function statusBlock(f: Finding, status: IssueStatus): string {
+  if (f.image !== undefined) return imageStatusBlock(f, f.image, status);
   const rows = f.libraries.map((l) => `| ${cell(l.file)} |`);
   return [
     "### Status",
@@ -77,7 +85,7 @@ export function statusBlock(f: Finding, status: IssueStatus): string {
     `- **Severity:** ${f.severity} (score ${Number.isFinite(f.score) ? f.score : 0})`,
     `- **Mend:** ${f.url === "" ? "no link" : codeSpan(f.url)}`,
     `- **Fix:** ${f.fix.available ? codeSpan(f.fix.text) : "none listed"}${f.fix.available && f.fix.url !== "" ? ` (${codeSpan(f.fix.url)})` : ""}`,
-    `- **vuln-bot:** ${statusLine(status)}`,
+    `- **vuln-bot:** ${statusLine(status, false)}`,
     "",
     "| Library |",
     "| --- |",
@@ -85,11 +93,36 @@ export function statusBlock(f: Finding, status: IssueStatus): string {
   ].join("\n");
 }
 
+function imageStatusBlock(f: Finding, image: ImageInfo, status: IssueStatus): string {
+  const all = image.vulnerabilities;
+  const t = image.target;
+  const update =
+    t === undefined
+      ? `none: ${inertLine(image.noTarget ?? "no reason was recorded")}`
+      : `${codeSpan(t.to)} (${t.level} release${t.chart !== undefined ? `, with chart ${codeSpan(t.chart.dependency)} ${codeSpan(t.chart.from)} to ${codeSpan(t.chart.to)}` : ""}). Its scan clears ${t.clears.length} of the ${all.length} below and adds none; ${t.remaining} remain.`;
+  return [
+    "### Status",
+    "",
+    `- **Image:** ${codeSpan(image.ref)} (${codeSpan(image.digest)})`,
+    `- **Severity:** ${f.severity} (score ${f.score}); ${all.length} vulnerabilities at or above the threshold`,
+    `- **Component:** ${image.component === undefined ? "none declared" : codeSpan(image.component)}`,
+    `- **Update:** ${update}`,
+    `- **vuln-bot:** ${statusLine(status, true)}`,
+    "",
+    "| Vulnerability | Severity | Package | Version | Fixed in package version |",
+    "| --- | --- | --- | --- | --- |",
+    ...all.slice(0, MAX_IMAGE_ROWS).map((v) => `| ${cell(v.id)} | ${v.severity} | ${cell(v.package)} | ${cell(v.version)} | ${cell(v.fixed)} |`),
+    ...(all.length > MAX_IMAGE_ROWS ? ["", `${all.length - MAX_IMAGE_ROWS} more are in the run record.`] : []),
+  ].join("\n");
+}
+
 /** A new issue's body: the text, the status block, and the marker as the last line. */
 export function issueBody(f: Finding, marker: IssueMarker, status: IssueStatus): string {
   const description = f.description.trim() === "" ? "" : `${inert(f.description)}\n\n`;
   return [
-    `Mend reports **${inertLine(f.id)}** in this repository's dependencies on the default branch. vuln-bot keeps this issue open while Mend reports it.`,
+    f.image !== undefined
+      ? `The default branch ships ${codeSpan(f.image.ref)}, in which osv-scanner finds the vulnerabilities below. vuln-bot keeps this issue open while the repository ships this version and it has them.`
+      : `Mend reports **${inertLine(f.id)}** in this repository's dependencies on the default branch. vuln-bot keeps this issue open while Mend reports it.`,
     "",
     `${description}${STATUS_OPEN}`,
     statusBlock(f, status),
@@ -118,27 +151,28 @@ export type StateComment =
   | { kind: "pr-opened"; pr: number }
   | { kind: "attempt"; outcome: AttemptOutcome; pr?: number; note?: string };
 
-/** One comment per state change; each links the run. */
-export function stateComment(c: StateComment, runUrl: string | undefined): string {
+/** One comment per state change; each links the run. `image`: the issue is about a shipped image version. */
+export function stateComment(c: StateComment, runUrl: string | undefined, image = false): string {
+  const reports = image ? "the image scan finds vulnerabilities in this shipped image version" : "Mend reports this vulnerability";
   const run = runLink(runUrl);
   const sha = (s: string) => `\`${/^[0-9a-f]{7,64}$/.test(s) ? s.slice(0, 12) : "unknown"}\``;
   switch (c.kind) {
     case "opened":
-      return `Opened: Mend reports this vulnerability at ${sha(c.sha)}${run}.`;
+      return `Opened: ${reports} at ${sha(c.sha)}${run}.`;
     case "reopened":
       return c.mergedPr !== undefined
-        ? `Reopened: Mend still reports this vulnerability at ${sha(c.sha)}, after PR #${c.mergedPr} was merged. Recorded as \`not-fixed-after-merge\`${run}.`
-        : `Reopened: Mend reports this vulnerability again at ${sha(c.sha)}${run}.`;
+        ? `Reopened: ${image ? reports : "Mend still reports this vulnerability"} at ${sha(c.sha)}, after PR #${c.mergedPr} was merged. Recorded as \`not-fixed-after-merge\`${run}.`
+        : `Reopened: ${reports} again at ${sha(c.sha)}${run}.`;
     case "closed-not-reported":
-      return `Closed: Mend no longer reports this vulnerability at ${sha(c.sha)}${run}.`;
+      return `Closed: ${image ? "the repository no longer ships this image version, or its scan is clean," : "Mend no longer reports this vulnerability"} at ${sha(c.sha)}${run}.`;
     case "closed-below-threshold":
       return `Closed: the severity is now \`${c.severity}\`, below vuln-bot's threshold${run}.`;
     case "pr-opened":
-      return `PR #${c.pr} was opened to fix this vulnerability${run}.`;
+      return `PR #${c.pr} was opened to ${image ? "update this image" : "fix this vulnerability"}${run}.`;
     case "attempt": {
       const pr = c.pr !== undefined ? ` (PR #${c.pr})` : "";
       const note = c.note !== undefined && c.note.trim() !== "" ? `\n\n${inert(c.note)}` : "";
-      return `Attempt recorded${pr}: \`${c.outcome}\`, ${OUTCOME_TEXT[c.outcome]}${run}.${note}\n\nvuln-bot tries again when Mend's fix text changes, or when the label \`${RETRY_LABEL}\` is added.`;
+      return `Attempt recorded${pr}: \`${c.outcome}\`, ${outcomeText(c.outcome, image)}${run}.${note}\n\n${retryText(image)}`;
     }
   }
 }
@@ -153,18 +187,29 @@ export function prBody(results: readonly FixResultEntry[], findings: readonly Fi
   const issue = (id: string) => (Object.hasOwn(issueNumbers, id) ? `#${issueNumbers[id]}` : "");
   const rows = fixed.map((r) => {
     const f = byId.get(r.id);
-    return `| ${cell(r.id)} | ${f?.severity ?? ""} | ${cell(f?.libraries.map((l) => l.file).join(", ") ?? "")} | ${cell(r.from)} | ${cell(r.to)} | ${issue(r.id)} |`;
+    return `| ${cell(r.id)} | ${f?.severity ?? ""} | ${cell(f?.image?.repository ?? f?.libraries.map((l) => l.file).join(", ") ?? "")} | ${cell(r.from)} | ${cell(r.to)} | ${issue(r.id)} |`;
   });
   const notes = results.map((r) => `- ${cell(r.id)} (${r.status}): ${r.note.trim() === "" ? "no note" : inert(r.note, { indent: 2, inline: true })}`);
   const fixes = fixed.filter((r) => Object.hasOwn(issueNumbers, r.id)).map((r) => `Fixes #${issueNumbers[r.id]}`);
+  const images = fixed.flatMap((r) => {
+    const image = byId.get(r.id)?.image;
+    const t = image?.target;
+    if (image === undefined || t === undefined) return [];
+    const chart = t.chart !== undefined ? `${t.chart.dependency} ${t.chart.from} to ${t.chart.to}` : "";
+    return [`| ${cell(image.component ?? "")} | ${cell(`${image.repository}:${t.to}`)} | ${cell(chart)} | ${t.clears.length} | ${t.remaining} | ${cell(t.digest)} |`];
+  });
+  const anyImage = results.some((r) => isImageId(r.id));
   return [
-    "vuln-bot updates dependencies to fix vulnerabilities that Mend reports on the default branch. A person reviews and merges this PR; the PR's own Mend run and CI check the change.",
+    `vuln-bot updates dependencies to fix vulnerabilities that ${anyImage ? "Mend or the image scan" : "Mend"} reports on the default branch. A person reviews and merges this PR; the PR's own Mend run and CI check the change.`,
     "",
     "| ID | Severity | Library | From | To | Issue |",
     "| --- | --- | --- | --- | --- | --- |",
     ...rows,
     "",
-    "### Notes from the agent",
+    ...(images.length > 0
+      ? ["### Image updates", "", "vuln-bot chose these versions by scanning them, and scanned the digests shown. The counts are High and Critical IDs, or the configured threshold.", "", "| Component | Image | Chart | Cleared | Remaining | Scanned digest |", "| --- | --- | --- | --- | --- | --- |", ...images, ""]
+      : []),
+    anyImage ? "### Notes" : "### Notes from the agent",
     "",
     ...notes,
     "",

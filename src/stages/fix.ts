@@ -1,10 +1,12 @@
 /**
- * The fix stage (item 29), in the fix job: one ACP session with the agent
- * over every fix-work ID, then plain code writes what happened.
+ * The fix stage (item 29), in the fix job: plain code updates the image tags
+ * it can (I-9), one ACP session with the agent covers the rest, if any, then
+ * plain code writes what happened. A failed session does not lose plain
+ * code's edits: the patch then holds those alone.
  *
  * 1. `plan.json` must read, and the checkout's HEAD must be the scanned
- *    commit; the repository must be Gradle; the agent configuration must
- *    be valid. Otherwise a `config` error is written as `session.json` and
+ *    commit; for Mend findings, the repository must have a build the prompt
+ *    knows; the agent configuration must be valid. Otherwise a `config` error is written as `session.json` and
  *    the agent is not started: the publish stage records nothing, and the
  *    IDs are tried again the next night.
  * 2. The session limit is the smaller of `vulnBot.limits.sessionMinutes`
@@ -23,18 +25,49 @@ import { DEFAULT_LIMITS, type FixSessionResult, runFixSession } from "../agent/a
 import { buildFixPrompt } from "../agent/prompt.ts";
 import { extractResult } from "../agent/result.ts";
 import { type AgentConfig, type Options, readAgentConfig } from "../config.ts";
-import { Plan, schemaErrors, type Session } from "../core/schemas.ts";
-import { gradleParagraph, isGradle } from "../ecosystems/gradle.ts";
+import { type Finding, type FixResultEntry, Plan, schemaErrors, type Session } from "../core/schemas.ts";
+import { detectEcosystems, ECOSYSTEM_NAMES } from "../ecosystems/index.ts";
 import { appendSummary, redact, writeRecord } from "../record.ts";
 import { versions } from "../versions.ts";
 import { errorText, type StageContext } from "./context.ts";
 import { FIX_FILES } from "./fix-files.ts";
+import { applyTagTarget, checkTarget } from "./image-edits.ts";
 import { git, makePatch } from "./patch.ts";
 
 export { FIX_FILES };
 
 function configError(message: string): { session: Session; error: string } {
   return { session: { started: false, treeChanged: false, endedBy: "error", errorKind: "config", wallMs: 0, toolCalls: 0 }, error: message };
+}
+
+interface PlainEdits {
+  entries: FixResultEntry[];
+  files: string[];
+  /** What is left for the agent. */
+  left: Finding[];
+  /** Why an image that plain code should have updated is left for the agent. */
+  handedOver: Record<string, string>;
+}
+
+/** Apply every image target that needs no judgment (I-9). */
+function plainEdits(checkout: string, findings: readonly Finding[]): PlainEdits {
+  const out: PlainEdits = { entries: [], files: [], left: [], handedOver: {} };
+  for (const f of findings) {
+    const t = f.image?.target;
+    if (f.image === undefined || t === undefined || t.edit !== "plain") {
+      out.left.push(f);
+      continue;
+    }
+    try {
+      const files = applyTagTarget(checkout, f.image, t);
+      out.files = [...new Set([...out.files, ...files])];
+      out.entries.push({ id: f.id, status: "fixed", from: t.from, to: t.to, files, note: `vuln-bot set the tag without an agent. The scan of ${t.digest} clears ${t.clears.length} vulnerabilities; ${t.remaining} remain.` });
+    } catch (e) {
+      out.handedOver[f.id] = errorText(e);
+      out.left.push(f);
+    }
+  }
+  return out;
 }
 
 export async function runFixStage(o: Options, ctx: StageContext): Promise<number> {
@@ -56,17 +89,34 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
   }
 
   let outcome: { session: Session; error?: string; run?: FixSessionResult };
-  let prompt: string | undefined;
+  let plain: PlainEdits = { entries: [], files: [], left: [], handedOver: {} };
+  let plainPatch = "";
+  if (!("session" in prepared)) {
+    record.ids = prepared.plan.fix.ids;
+    try {
+      plain = plainEdits(o.checkout, prepared.plan.fix.findings);
+      if (plain.entries.length > 0) plainPatch = makePatch(o.checkout, prepared.plan.scanSha).patch;
+    } catch (e) {
+      prepared = configError(`cannot update the image tags: ${errorText(e)}`);
+      plain = { entries: [], files: [], left: [], handedOver: {} };
+    }
+    record.plain = { entries: plain.entries, handedOver: plain.handedOver };
+  }
   if ("session" in prepared) {
     outcome = prepared;
+  } else if (plain.left.length === 0) {
+    io.stderr(`vuln-bot: ${plain.entries.length} image tag(s) updated; nothing is left for the agent\n`);
+    outcome = { session: { started: false, agent: false, treeChanged: true, endedBy: "finished", wallMs: 0, toolCalls: 0 } };
   } else {
     const { plan, agent } = prepared;
-    record.ids = plan.fix.ids;
-    prompt = buildFixPrompt(plan.fix.findings, gradleParagraph, o.repo ?? "this repository");
+    const ids = plain.left.map((f) => f.id);
+    const ecosystems = detectEcosystems(o.checkout);
+    record.ecosystems = ecosystems.map((e) => e.name);
+    const prompt = buildFixPrompt(plain.left, ecosystems.map((e) => e.paragraph).join("\n\n"), o.repo ?? "this repository", plain.files);
     record.prompt = prompt;
     const sessionMs = Math.min(agent.settings.limits.sessionMinutes * 60_000, o.deadline !== undefined ? o.deadline - now() : Number.POSITIVE_INFINITY);
     record.limits = { sessionMs, idleMs: agent.settings.limits.idleMinutes * 60_000 };
-    io.stderr(`vuln-bot: starting the agent for ${plan.fix.ids.join(", ")} (session limit ${Math.round(sessionMs / 60_000)} min)\n`);
+    io.stderr(`vuln-bot: starting the agent for ${ids.join(", ")} (session limit ${Math.round(sessionMs / 60_000)} min)\n`);
     const run = await runFixSession({
       agent: agent.fixer,
       cwd: o.checkout,
@@ -84,24 +134,40 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
   }
 
   try {
-    let patch = "";
+    let patch = plainPatch;
+    const run = outcome.run;
+    const extracted = run !== undefined ? extractResult(run.finalText) : undefined;
+    if (extracted !== undefined && "error" in extracted) record.resultError = extracted.error;
+    let results = extracted !== undefined && "results" in extracted ? extracted.results : undefined;
+    if (results !== undefined) {
+      // Plain code's own IDs are not the agent's to report, and an image update is checked, not believed.
+      const findings = new Map(plain.left.map((f) => [f.id, f]));
+      const mine = new Set(plain.entries.map((e) => e.id));
+      results = results.filter((r) => !mine.has(r.id)).map((r) => {
+        const image = findings.get(r.id)?.image;
+        const wrong = r.status === "fixed" && image?.target !== undefined ? checkTarget(o.checkout, image, image.target) : undefined;
+        return wrong === undefined ? r : { ...r, status: "not-fixed" as const, note: `The agent reported this as done, but ${wrong}. ${r.note}` };
+      });
+    }
+    // Without plain edits the whole tree is the patch, whatever the agent said: the publish stage decides.
+    const agentWork = plain.entries.length === 0 || (outcome.session.endedBy === "finished" && (results ?? []).some((r) => r.status === "fixed"));
     if (outcome.session.started) {
       try {
         const made = makePatch(o.checkout, (prepared as { plan: Plan }).plan.scanSha);
-        patch = made.patch;
-        outcome.session.treeChanged = made.treeChanged;
+        if (agentWork) patch = made.patch;
+        // Whether the agent changed anything, over plain code's edits.
+        outcome.session.treeChanged = plain.entries.length > 0 ? made.patch !== plainPatch : made.treeChanged;
       } catch (e) {
         record.patchError = errorText(e);
       }
     }
     write(FIX_FILES.session, `${JSON.stringify(outcome.session, null, 2)}\n`);
     write(FIX_FILES.patch, patch);
-    const run = outcome.run;
+    // After a session that did not finish, only plain code's entries count.
+    const entries = [...plain.entries, ...(plain.entries.length === 0 || outcome.session.endedBy === "finished" ? (results ?? []) : [])];
+    if (results !== undefined || plain.entries.length > 0) write(FIX_FILES.result, `${JSON.stringify({ results: entries }, null, 2)}\n`);
     if (run !== undefined) {
       write(FIX_FILES.transcript, redact(run.transcript, env).map((l) => `${l}\n`).join(""));
-      const result = extractResult(run.finalText);
-      if ("error" in result) record.resultError = result.error;
-      else write(FIX_FILES.result, `${JSON.stringify(result, null, 2)}\n`);
       record.permissions = run.permissions;
       record.agentInfo = run.agentInfo ?? null;
       record.finalText = run.finalText;
@@ -116,7 +182,7 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
     appendSummary(
       {
         title: "vuln-bot fix",
-        message: `The agent session ended: ${outcome.session.endedBy}${outcome.session.errorKind ? ` (${outcome.session.errorKind})` : ""}${outcome.error ? `: ${outcome.error}` : ""}. Tool calls: ${outcome.session.toolCalls}; wall time: ${Math.round(outcome.session.wallMs / 1000)} s; the tree ${outcome.session.treeChanged ? "changed" : "did not change"}.`,
+        message: `${plain.entries.length > 0 ? `Plain code updated ${plain.entries.map((e) => e.id).join(", ")}. ` : ""}${outcome.session.agent === false ? "No agent was needed." : `The agent session ended: ${outcome.session.endedBy}${outcome.session.errorKind ? ` (${outcome.session.errorKind})` : ""}${outcome.error ? `: ${outcome.error}` : ""}. Tool calls: ${outcome.session.toolCalls}; wall time: ${Math.round(outcome.session.wallMs / 1000)} s; the tree ${outcome.session.treeChanged ? "changed" : "did not change"}.`}`,
         rows: [],
       },
       env,
@@ -146,7 +212,7 @@ function prepare(o: Options): { plan: Plan; agent: AgentConfig } | { session: Se
     return configError(`cannot read the checkout's HEAD: ${errorText(e)}`);
   }
   if (head !== plan.scanSha) return configError(`the checkout is at ${head}, not the scanned commit ${plan.scanSha}`);
-  if (!isGradle(o.checkout)) return configError("the repository is not a Gradle build (no settings.gradle, settings.gradle.kts, build.gradle or build.gradle.kts at its root); v1 supports Gradle only");
+  if (plan.fix.findings.some((f) => f.image === undefined) && detectEcosystems(o.checkout).length === 0) return configError(`the repository has no build vuln-bot knows (${ECOSYSTEM_NAMES.join(", ")})`);
   let agent: AgentConfig;
   try {
     agent = readAgentConfig(o.agentDir);

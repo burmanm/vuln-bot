@@ -13,7 +13,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { canonicalId, type Mode, MODES, SEVERITIES, type Severity } from "./core/schemas.ts";
+import { Value } from "typebox/value";
+import { canonicalId, ImagesConfig, type Mode, MODES, schemaErrors, SEVERITIES, type Severity } from "./core/schemas.ts";
 
 /** The vuln-bot install root (the directory holding package.json and node_modules). */
 export const ACTION_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -39,6 +40,7 @@ export const OPTIONS = {
   deadline: { type: "string" },
   checkout: { type: "string" },
   report: { type: "string" },
+  images: { type: "string" },
   plan: { type: "string" },
   "fix-dir": { type: "string" },
   "runs-dir": { type: "string" },
@@ -47,7 +49,7 @@ export const OPTIONS = {
 export type OptionName = keyof typeof OPTIONS;
 
 /** Options the launcher makes absolute against its working directory. */
-export const PATH_OPTIONS = ["checkout", "report", "plan", "fix-dir", "runs-dir", "agent-dir"] as const satisfies readonly OptionName[];
+export const PATH_OPTIONS = ["checkout", "report", "images", "plan", "fix-dir", "runs-dir", "agent-dir"] as const satisfies readonly OptionName[];
 
 export const OPTIONS_USAGE = `Options (empty values count as unset):
   --mode dry-run|issues|full      default dry-run
@@ -61,6 +63,7 @@ export const OPTIONS_USAGE = `Options (empty values count as unset):
   --deadline EPOCH_SECONDS        the fix job's deadline (fix)
   --checkout DIR                  the checkout (default the working directory)
   --report FILE                   mend-results.json (plan)
+  --images FILE                   the images the repository ships, one reference per line (plan)
   --plan FILE                     plan.json (written by plan, read by fix and publish)
   --fix-dir DIR                   the fix stage's files (fix, publish)
   --runs-dir DIR                  where run records go
@@ -80,6 +83,7 @@ export interface Options {
   deadline?: number;
   checkout: string;
   report?: string;
+  images?: string;
   plan?: string;
   fixDir?: string;
   runsDir?: string;
@@ -137,6 +141,7 @@ export function parseOptions(argv: readonly string[], env: NodeJS.ProcessEnv = p
     opts.deadline = Number(raw.deadline) * 1000;
   }
   if (raw.report !== undefined) opts.report = raw.report;
+  if (raw.images !== undefined) opts.images = raw.images;
   if (raw.plan !== undefined) opts.plan = raw.plan;
   if (raw["fix-dir"] !== undefined) opts.fixDir = raw["fix-dir"];
   if (raw["runs-dir"] !== undefined) opts.runsDir = raw["runs-dir"];
@@ -161,6 +166,8 @@ export interface Settings {
   commitPrefix: string;
   reviewers: string[];
   limits: { sessionMinutes: number; idleMinutes: number };
+  /** The images the repository ships and how each is updated (I-8). */
+  images?: ImagesConfig;
 }
 
 export interface AgentConfig {
@@ -229,6 +236,35 @@ function acpAgents(dir: string, root: string): Record<string, AcpAgentConfig> {
   return out;
 }
 
+/** A path inside the checkout, never under `.github/` (which no patch may touch) or `.git`. */
+const safePath = (p: string): boolean => !p.startsWith("/") && !p.includes("\\") && !p.split("/").some((part) => part === "" || part === "." || part === ".." || part === ".git") && !/^\.github(\/|$)/i.test(p);
+
+function validImages(v: unknown): ImagesConfig {
+  if (!Value.Check(ImagesConfig, v)) throw new UsageError(`vulnBot.images is not valid: ${schemaErrors(ImagesConfig, v)}`);
+  const owner = new Map<string, string>();
+  for (const [name, c] of Object.entries(v.components ?? {})) {
+    const bad = (why: string) => new UsageError(`vulnBot.images.components.${name}: ${why}`);
+    const ways = [c.patch, c.minor];
+    if (ways.includes("tag") && c.tags === undefined) throw bad(`"tag" needs "tags", the places where the tag is pinned`);
+    if (ways.includes("chart") && c.chart === undefined) throw bad(`"chart" needs "chart", the dependency in Chart.yaml`);
+    for (const file of [...(c.tags ?? []).map((t) => t.file), ...(c.chart !== undefined ? [c.chart.file] : [])]) if (!safePath(file)) throw bad(`${JSON.stringify(file)} is not a path inside the repository that a patch may change`);
+    if (c.tagPattern !== undefined) {
+      let groups: string;
+      try {
+        groups = new RegExp(c.tagPattern).source;
+      } catch (e) {
+        throw bad(`tagPattern is not a regular expression: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (!groups.includes("(?<major>") || !groups.includes("(?<minor>")) throw bad("tagPattern needs the named groups major and minor");
+    }
+    for (const image of c.images) {
+      if (owner.has(image)) throw bad(`${image} is already in the component ${owner.get(image)}`);
+      owner.set(image, name);
+    }
+  }
+  return v;
+}
+
 function validSettings(v: Record<string, unknown>): Settings {
   const s: Settings = { ...DEFAULT_SETTINGS, limits: { ...DEFAULT_SETTINGS.limits } };
   if (v.fixer !== undefined) {
@@ -243,6 +279,7 @@ function validSettings(v: Record<string, unknown>): Settings {
     if (!Array.isArray(v.reviewers) || !v.reviewers.every((r) => typeof r === "string" && /^[A-Za-z0-9-]{1,39}$/.test(r))) throw new UsageError("vulnBot.reviewers must be a list of GitHub logins");
     s.reviewers = v.reviewers as string[];
   }
+  if (v.images !== undefined) s.images = validImages(v.images);
   const limits = v.limits;
   if (limits !== undefined) {
     if (!isObject(limits)) throw new UsageError("vulnBot.limits must be an object");

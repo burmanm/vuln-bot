@@ -14,6 +14,11 @@ Every night, a workflow in the target repository:
    in a job whose GitHub token can only read the repository;
 4. opens one PR with a `Fixes #N` line for each issue the change fixes.
 
+It can also scan the container images a repository ships with osv-scanner, keep
+one issue per vulnerable image version, and update the tag or the Helm chart
+to a patch or minor release that it has scanned
+([Images](docs/installing.md#images-optional)).
+
 A person reviews and merges every PR. If the next scan still reports a
 vulnerability, vuln-bot reopens its issue.
 
@@ -32,7 +37,8 @@ command of a pi package (`pi-vuln/`), started by the composite action in
 | --- | --- |
 | `src/core/` | Schemas, markers, rendering and the planner: pure, no pi, GitHub or process APIs |
 | `src/sources/mend.ts` | The Mend report reader |
-| `src/ecosystems/gradle.ts` | Gradle detection and the prompt paragraph |
+| `src/sources/images.ts`, `osv.ts` | The shipped images: scanning, and choosing their updates |
+| `src/ecosystems/` | Gradle, Go, npm and Helm detection and their prompt paragraphs |
 | `src/github/` | The GitHub client, repository operations, and a fetch-level fake for tests |
 | `src/agent/` | The ACP runner, the fix prompt and result parsing |
 | `src/stages/` | The plan, fix and publish stages |

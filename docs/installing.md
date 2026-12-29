@@ -118,12 +118,69 @@ Copy [`workflows/vuln-bot.yml`](../workflows/vuln-bot.yml) to
    prerequisites and the environment variables its builds need. bob follows
    the repository's `AGENTS.md` for building and testing.
 
+4. **List the shipped images,** if the repository ships any: see
+   [Images](#images-optional).
+
 Files created by the set-up must be outside the checkout, or covered by
 `.gitignore`: otherwise they end up in the patch, and a binary one makes the
 publish job refuse it.
 
 **Keep the repository's own Mend workflow.** It is the check that runs on
 bot PRs and shows that the fixed IDs are gone.
+
+### Images (optional)
+
+vuln-bot can also scan the container images the repository ships, for example
+through a Helm chart, and update their versions. Each shipped image version
+with a vulnerability at the threshold gets one issue
+(`IMAGE:GRAFANA:12.4.14`).
+
+1. **Write the list.** In the scan-plan job, before the plan step, log in to
+   the registries and write `$RUNNER_TEMP/vuln-bot/images.txt`: one image
+   reference with a tag per line. Take it from the rendered chart, since
+   values override the tags in subcharts.
+2. **Pass it** to the plan step: `images: ${{ runner.temp }}/vuln-bot/images.txt`.
+   The action then installs crane and osv-scanner, pinned by sha256.
+3. **Say how each image is updated,** under `vulnBot.images` in the agent
+   directory's `settings.json`:
+
+```json
+{
+  "vulnBot": {
+    "images": {
+      "skip": ["registry.example.com/our/operator"],
+      "components": {
+        "grafana": {
+          "images": ["docker.io/grafana/grafana"],
+          "tags": [{ "file": "charts/values.yaml", "path": "grafana.image.tag" }],
+          "chart": { "file": "charts/Chart.yaml", "dependency": "grafana" },
+          "patch": "tag",
+          "minor": "chart"
+        }
+      }
+    }
+  }
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `skip` | Repositories that are not scanned, such as the images this repository builds |
+| `images` | The component's image repositories, without a tag |
+| `tags` | Where the tag is pinned: a dotted `path` in a YAML `file`, or a `file` with one image reference per line |
+| `chart` | The dependency in `Chart.yaml`, by its alias if it has one, whose `appVersion` is the image's version |
+| `patch`, `minor` | How a release of that level is made: `tag`, `chart` or `none` |
+| `edit` | `plain` (default): vuln-bot changes the pins itself. `agent`: bob does, for tags that other files repeat |
+| `tagPattern` | A regular expression for tags that are not `X.Y.Z`, with the named groups `major` and `minor`, and optionally `prefix`, `patch` and `variant` |
+| `note` | Shown in the issue when both levels are `none` |
+
+- vuln-bot scans the newest patch release, then the newest minor one, and
+  takes the first that removes a vulnerability and adds none. It never chooses
+  a major release or a prerelease.
+- An image in no component still gets an issue, but no update.
+- An image that cannot be pulled or scanned fails the run, and no issue
+  changes. Put images the job cannot pull in `skip`.
+- The fix job needs `helm` if any component uses `chart`.
 
 ## 4. Rollout
 

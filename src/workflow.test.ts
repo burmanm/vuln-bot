@@ -116,7 +116,7 @@ test("the jobs run when the design says", () => {
   assert.equal(job("fix").if, "needs.scan-plan.outputs.has-fix-work == 'true'");
   assert.deepEqual(job("publish").needs, ["scan-plan", "fix"]);
   assert.equal(job("publish").if, "${{ !cancelled() && needs.scan-plan.outputs.has-fix-work == 'true' }}");
-  assert.equal(job("scan-plan")["timeout-minutes"], 30);
+  assert.equal(job("scan-plan")["timeout-minutes"], 60);
   assert.equal(job("publish")["timeout-minutes"], 15);
 });
 
@@ -131,6 +131,7 @@ test("the plan step gets every input; outputs come from the plan step and the SH
     severity: "${{ vars.VULN_BOT_SEVERITY || 'high' }}",
     "agent-dir": "${{ vars.VULN_BOT_AGENT_DIR }}",
     report: "${{ runner.temp }}/vuln-bot/mend-results.json",
+    images: "",
     plan: "${{ runner.temp }}/vuln-bot/plan/plan.json",
     sha: "${{ steps.sha.outputs.sha }}",
     "on-default-branch": "${{ github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch }}",
@@ -175,9 +176,18 @@ test("the action: the token only as VULN_BOT_TOKEN, inputs never inside the scri
   for (const s of action.runs.steps) assert.ok(!(s.run ?? "").includes("${{"), `${s.name}: no expression in a script`);
   assert.ok(!(run.run ?? "").includes("VULN_BOT_TOKEN"), "the token is not an argument");
   assert.match(action.runs.steps.find((s) => s.name === "Install vuln-bot")!.run ?? "", /^npm ci --ignore-scripts/);
-  for (const input of ["stage", "token", "mode", "ids", "severity", "agent-dir", "report", "plan", "fix-dir", "sha", "on-default-branch", "deadline", "app-slug"]) assert.ok(input in action.inputs, input);
+  for (const input of ["stage", "token", "mode", "ids", "severity", "agent-dir", "report", "images", "plan", "fix-dir", "sha", "on-default-branch", "deadline", "app-slug"]) assert.ok(input in action.inputs, input);
   assert.deepEqual(Object.keys(action.outputs).sort(), ["has-fix-work", "ids", "mode"]);
   assert.equal(action.runs.steps[0]!.with?.["node-version"], 22);
+});
+
+test("the image tools: pinned, checked before use, and installed only for an image scan (I-13)", () => {
+  const tools = action.runs.steps.find((s) => s.id === "tools")!;
+  assert.equal(tools.if, "inputs.images != ''");
+  const script = tools.run ?? "";
+  assert.equal(script.match(/_sha=[0-9a-f]{64}\b/g)?.length, 4, "a sha256 per tool and architecture");
+  assert.doesNotMatch(script, /releases\/latest/);
+  assert.ok(script.indexOf("sha256sum --check --strict") < script.indexOf("tar -xzf") && script.indexOf("sha256sum") < script.indexOf("chmod +x"));
 });
 
 test("vuln-bot's own CI: read-only, pinned, typecheck and tests on pushes to master and on PRs", () => {

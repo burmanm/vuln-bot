@@ -52,6 +52,64 @@ export const Fix = Type.Object(
 );
 export type Fix = Static<typeof Fix>;
 
+/** Findings from the image scan have IDs of this form: `IMAGE:GRAFANA:12.4.14` (I-3). */
+export const IMAGE_ID_PREFIX = "IMAGE:";
+
+export const isImageId = (id: string): boolean => canonicalId(id).startsWith(IMAGE_ID_PREFIX);
+
+/** Where a tag is pinned: a scalar at a dotted `path` in a YAML file, or a line that is a whole image reference in a text file. */
+export const TagLocation = Type.Object({ file: Type.String({ minLength: 1 }), path: Type.Optional(Type.String({ minLength: 1 })) }, { additionalProperties: false });
+export type TagLocation = Static<typeof TagLocation>;
+
+export const ChartLocation = Type.Object({ file: Type.String({ minLength: 1 }), dependency: Type.String({ minLength: 1 }) }, { additionalProperties: false });
+export type ChartLocation = Static<typeof ChartLocation>;
+
+/** The new version plain code chose for an image, by scanning it (I-4, I-7). */
+export const ImageTarget = Type.Object(
+  {
+    from: Type.String({ minLength: 1 }),
+    to: Type.String({ minLength: 1 }),
+    level: Type.Enum(["patch", "minor"] as const),
+    via: Type.Enum(["tag", "chart"] as const),
+    /** Who edits: plain code, or the agent (always the agent for `chart`). */
+    edit: Type.Enum(["plain", "agent"] as const),
+    tags: Type.Array(TagLocation),
+    chart: Type.Optional(Type.Object({ file: Type.String(), dependency: Type.String(), from: Type.String(), to: Type.String() }, { additionalProperties: false })),
+    /** The digest that was scanned. */
+    digest: Type.String(),
+    /** IDs at or above the threshold that the new version no longer has, and those it still has. */
+    clears: Type.Array(Type.String()),
+    remaining: Type.Integer({ minimum: 0 }),
+  },
+  { additionalProperties: false },
+);
+export type ImageTarget = Static<typeof ImageTarget>;
+
+export const ImageVulnerability = Type.Object(
+  { id: Type.String({ minLength: 1 }), severity: Severity, score: Type.Number(), package: Type.String(), version: Type.String(), fixed: Type.String() },
+  { additionalProperties: false },
+);
+export type ImageVulnerability = Static<typeof ImageVulnerability>;
+
+/** One shipped image version, for a finding from the image scan (I-3). */
+export const ImageInfo = Type.Object(
+  {
+    /** The reference as the repository lists it. */
+    ref: Type.String({ minLength: 1 }),
+    repository: Type.String({ minLength: 1 }),
+    tag: Type.String({ minLength: 1 }),
+    digest: Type.String(),
+    component: Type.Optional(Type.String()),
+    /** At or above the threshold, worst first. */
+    vulnerabilities: Type.Array(ImageVulnerability),
+    target: Type.Optional(ImageTarget),
+    /** Why there is no target. */
+    noTarget: Type.Optional(Type.String()),
+  },
+  { additionalProperties: false },
+);
+export type ImageInfo = Static<typeof ImageInfo>;
+
 export const Finding = Type.Object(
   {
     id: Type.String({ minLength: 1 }),
@@ -62,6 +120,8 @@ export const Finding = Type.Object(
     published: Type.String(),
     libraries: Type.Array(Library),
     fix: Fix,
+    /** Set when the finding is a shipped image version rather than a Mend vulnerability. */
+    image: Type.Optional(ImageInfo),
   },
   { additionalProperties: false },
 );
@@ -81,6 +141,32 @@ export interface UnusableScan {
   reason: string;
 }
 export type ScanResult = UsableScan | UnusableScan;
+
+// ---- the repository's image configuration (`vulnBot.images`, I-8) ------------------------------
+
+export const UPDATE_WAYS = ["tag", "chart", "none"] as const;
+export type UpdateWay = (typeof UPDATE_WAYS)[number];
+
+export const ImageComponent = Type.Object(
+  {
+    images: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
+    tags: Type.Optional(Type.Array(TagLocation, { minItems: 1 })),
+    chart: Type.Optional(ChartLocation),
+    patch: Type.Enum(UPDATE_WAYS),
+    minor: Type.Enum(UPDATE_WAYS),
+    edit: Type.Optional(Type.Enum(["plain", "agent"] as const)),
+    tagPattern: Type.Optional(Type.String({ minLength: 1 })),
+    note: Type.Optional(Type.String()),
+  },
+  { additionalProperties: false },
+);
+export type ImageComponent = Static<typeof ImageComponent>;
+
+export const ImagesConfig = Type.Object(
+  { skip: Type.Optional(Type.Array(Type.String({ minLength: 1 }))), components: Type.Optional(Type.Record(Type.String(), ImageComponent)) },
+  { additionalProperties: false },
+);
+export type ImagesConfig = Static<typeof ImagesConfig>;
 
 const RunId = Type.String({ minLength: 1, maxLength: 200 });
 const Sha = Type.String({ pattern: "^[0-9a-f]{40}$" });
@@ -143,6 +229,8 @@ export type ErrorKind = (typeof ERROR_KINDS)[number];
 export const Session = Type.Object(
   {
     started: Type.Boolean(),
+    /** false: plain code did all the work and no agent was needed (I-14). */
+    agent: Type.Optional(Type.Boolean()),
     treeChanged: Type.Boolean(),
     endedBy: Type.Enum(ENDED_BY),
     errorKind: Type.Optional(Type.Enum(ERROR_KINDS)),

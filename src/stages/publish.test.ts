@@ -5,13 +5,13 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { parseOptions } from "../config.ts";
 import { branchName, decodeIssueMarker, decodePrMarker, encodePrMarker, issueTitle } from "../core/markers.ts";
-import { issueBody, RETRY_LABEL } from "../core/render.ts";
+import { issueBody, prBody, RETRY_LABEL } from "../core/render.ts";
 import type { Finding, FixResult, Plan, Session } from "../core/schemas.ts";
 import { FakeGitHub } from "../github/fake.ts";
 import { cloneAt, makeRepo, TEST_GIT, writeFiles } from "../testing/git-repo.ts";
 import { FIX_FILES } from "./fix-files.ts";
 import { makePatch, git } from "./patch.ts";
-import { decideOutcomes, runPublishStage } from "./publish.ts";
+import { decideOutcomes, prSubject, runPublishStage } from "./publish.ts";
 
 const RUN_ID = "4321";
 const BASE_FILES = { "build.gradle": "plugins {}\n", "gradle.properties": "guavaVersion=33.4.8-jre\njacksonVersion=2.22.3\n", ".github/workflows/ci.yml": "on: push\n" };
@@ -279,3 +279,39 @@ describe("the publish stage", { timeout: 60_000 }, () => {
   });
 });
 
+describe("image updates", () => {
+  const ID = "IMAGE:GRAFANA:12.4.14";
+  const image = (edit: "plain" | "agent"): Finding => ({
+    ...F1,
+    id: ID,
+    libraries: [],
+    image: { ref: "g:12.4.14", repository: "docker.io/grafana/grafana", tag: "12.4.14", digest: "sha256:1", component: "grafana", vulnerabilities: [], target: { from: "12.4.14", to: "12.4.17", level: "patch", via: "tag", edit, tags: [], digest: "sha256:2", clears: ["CVE-9"], remaining: 3 } },
+  });
+  const done = (to = "12.4.17") => ({ ...entry(ID, "fixed"), to });
+  const outcomes = (session: Partial<Session>, results: FixResult["results"], edit: "plain" | "agent" = "plain") =>
+    decideOutcomes(["CVE-1", ID], { session: { ...FINISHED, ...session }, result: { results }, patch: "diff" }, () => ({ ok: true }), [F1, image(edit)]).map((x) => x.outcome);
+
+  test("plain code's update counts when the agent's session failed; the other IDs follow the table", () => {
+    assert.deepEqual(outcomes({ endedBy: "cancelled" }, [done()]), ["timed-out", "pr-opened"]);
+    assert.deepEqual(outcomes({ endedBy: "error", errorKind: "provider", treeChanged: false }, [done()]), ["none", "pr-opened"]);
+  });
+  test("an update that needed the agent does not", () => assert.deepEqual(outcomes({ endedBy: "error", errorKind: "agent" }, [done()], "agent"), ["timed-out", "timed-out"]));
+  test("no agent needed: the result decides", () => {
+    assert.deepEqual(decideOutcomes([ID], { session: { started: false, agent: false, treeChanged: true, endedBy: "finished", wallMs: 0, toolCalls: 0 }, result: { results: [done()] }, patch: "diff" }, () => ({ ok: true }), [image("plain")]).map((x) => x.outcome), ["pr-opened"]);
+  });
+  test("another version than the plan chose: everything is refused", () => assert.deepEqual(outcomes({}, [entry("CVE-1", "fixed"), done("13.0.0")]), ["refused", "refused"]));
+
+  test("the PR body names the update and the scanned digest", () => {
+    const body = prBody([done()], [image("plain")], { [ID]: 7 }, { v: 1, ids: [ID], scanSha: "a".repeat(40), run: "1-1" });
+    assert.match(body, /### Image updates/);
+    assert.match(body, /\| grafana \| .*12.4.17.* \| {2}\| 1 \| 3 \| .*2 \|/);
+    assert.match(body, /^Fixes #7$/m);
+    assert.match(body, /### Notes\n/);
+  });
+  test("a long PR title is cut below GitHub's limit", () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `IMAGE:SOME-IMAGE-${i}:1.2.3`);
+    assert.ok(prSubject("chore(deps):", ids).length <= 200);
+    assert.match(prSubject("chore(deps):", ids), / and \d+ more$/);
+    assert.equal(prSubject("x:", ["B", "A"]), "x: Fix A, B");
+  });
+});

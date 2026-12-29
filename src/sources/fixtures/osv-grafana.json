@@ -1,0 +1,1266 @@
+{
+ "results": [
+  {
+   "source": {
+    "path": "/lib/apk/db/installed",
+    "type": "os"
+   },
+   "packages": [
+    {
+     "package": {
+      "name": "busybox",
+      "os_package_name": "busybox",
+      "version": "1.37.0-r31",
+      "ecosystem": "Alpine:v3.24",
+      "purl": "pkg:apk/alpine/busybox@1.37.0-r31?arch=x86_64&distro=3.24.3&origin=busybox",
+      "commit": "c3ef5d10e6ef6528852c51f0564963e2f8c1be19",
+      "image_origin_details": {
+       "index": 0
+      }
+     },
+     "groups": [
+      {
+       "ids": [
+        "ALPINE-CVE-2025-60876"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2025-60876"
+       ],
+       "max_severity": "6.5"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-124747"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-124747"
+       ],
+       "max_severity": "7.5"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-140044"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-140044"
+       ],
+       "max_severity": "8.7"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-38753"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-38753"
+       ],
+       "max_severity": "4.9"
+      }
+     ],
+     "vulnerabilities": [
+      {
+       "id": "ALPINE-CVE-2025-60876",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r24"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r34"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-124747",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r24"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r34"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-140044",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.21",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r15"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r21"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-38753",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r23"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r33"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "package": {
+      "name": "busybox",
+      "os_package_name": "busybox-binsh",
+      "version": "1.37.0-r31",
+      "ecosystem": "Alpine:v3.24",
+      "purl": "pkg:apk/alpine/busybox-binsh@1.37.0-r31?arch=x86_64&distro=3.24.3&origin=busybox",
+      "commit": "c3ef5d10e6ef6528852c51f0564963e2f8c1be19",
+      "image_origin_details": {
+       "index": 0
+      }
+     },
+     "groups": [
+      {
+       "ids": [
+        "ALPINE-CVE-2025-60876"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2025-60876"
+       ],
+       "max_severity": "6.5"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-124747"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-124747"
+       ],
+       "max_severity": "7.5"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-140044"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-140044"
+       ],
+       "max_severity": "8.7"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-38753"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-38753"
+       ],
+       "max_severity": "4.9"
+      }
+     ],
+     "vulnerabilities": [
+      {
+       "id": "ALPINE-CVE-2025-60876",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r24"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r34"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-124747",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r24"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r34"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-140044",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.21",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r15"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r21"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-38753",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r23"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r33"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "package": {
+      "name": "openssl",
+      "os_package_name": "libcrypto3",
+      "version": "3.5.9-r0",
+      "ecosystem": "Alpine:v3.24",
+      "purl": "pkg:apk/alpine/libcrypto3@3.5.9-r0?arch=x86_64&distro=3.24.3&origin=openssl",
+      "commit": "29b9ec24b1b5b39aeef51fa2a044210e2ec5258e",
+      "image_origin_details": {
+       "index": 0
+      }
+     },
+     "groups": [
+      {
+       "ids": [
+        "ALPINE-CVE-2026-107493"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-107493"
+       ],
+       "max_severity": "7.7"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-107494"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-107494"
+       ],
+       "max_severity": "7.5"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-107496"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-107496"
+       ],
+       "max_severity": "7.5"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-120666"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-120666"
+       ],
+       "max_severity": "6.5"
+      }
+     ],
+     "vulnerabilities": [
+      {
+       "id": "ALPINE-CVE-2026-107493",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.9-r2"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-r0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-107494",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-r0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-r0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-107496",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.9-r1"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.9-r1"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-120666",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-r0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-r0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "package": {
+      "name": "openssl",
+      "os_package_name": "libssl3",
+      "version": "3.5.9-r0",
+      "ecosystem": "Alpine:v3.24",
+      "purl": "pkg:apk/alpine/libssl3@3.5.9-r0?arch=x86_64&distro=3.24.3&origin=openssl",
+      "commit": "29b9ec24b1b5b39aeef51fa2a044210e2ec5258e",
+      "image_origin_details": {
+       "index": 0
+      }
+     },
+     "groups": [
+      {
+       "ids": [
+        "ALPINE-CVE-2026-107493"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-107493"
+       ],
+       "max_severity": "7.7"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-107494"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-107494"
+       ],
+       "max_severity": "7.5"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-107496"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-107496"
+       ],
+       "max_severity": "7.5"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-120666"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-120666"
+       ],
+       "max_severity": "6.5"
+      }
+     ],
+     "vulnerabilities": [
+      {
+       "id": "ALPINE-CVE-2026-107493",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.9-r2"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-r0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-107494",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-r0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-r0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-107496",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.9-r1"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.9-r1"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-120666",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-r0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "openssl",
+          "purl": "pkg:apk/alpine/openssl?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-r0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "package": {
+      "name": "busybox",
+      "os_package_name": "ssl_client",
+      "version": "1.37.0-r31",
+      "ecosystem": "Alpine:v3.24",
+      "purl": "pkg:apk/alpine/ssl_client@1.37.0-r31?arch=x86_64&distro=3.24.3&origin=busybox",
+      "commit": "c3ef5d10e6ef6528852c51f0564963e2f8c1be19",
+      "image_origin_details": {
+       "index": 0
+      }
+     },
+     "groups": [
+      {
+       "ids": [
+        "ALPINE-CVE-2025-60876"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2025-60876"
+       ],
+       "max_severity": "6.5"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-124747"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-124747"
+       ],
+       "max_severity": "7.5"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-140044"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-140044"
+       ],
+       "max_severity": "8.7"
+      },
+      {
+       "ids": [
+        "ALPINE-CVE-2026-38753"
+       ],
+       "aliases": [
+        "ALPINE-CVE-2026-38753"
+       ],
+       "max_severity": "4.9"
+      }
+     ],
+     "vulnerabilities": [
+      {
+       "id": "ALPINE-CVE-2025-60876",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r24"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r34"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-124747",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r24"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r34"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-140044",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.21",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r15"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r21"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "ALPINE-CVE-2026-38753",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.22",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r23"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Alpine:v3.23",
+          "name": "busybox",
+          "purl": "pkg:apk/alpine/busybox?arch=source"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "1.37.0-r33"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "source": {
+    "path": "/usr/share/grafana/bin/grafana",
+    "type": "artifact"
+   },
+   "packages": [
+    {
+     "package": {
+      "name": "github.com/aws/aws-sdk-go",
+      "version": "1.55.8",
+      "ecosystem": "Go",
+      "purl": "pkg:golang/github.com/aws/aws-sdk-go@1.55.8",
+      "image_origin_details": {
+       "index": 13
+      }
+     },
+     "groups": [
+      {
+       "ids": [
+        "GO-2022-0635"
+       ],
+       "aliases": [
+        "CVE-2020-8912",
+        "GHSA-7f33-f4f5-xwgw",
+        "GO-2022-0635"
+       ],
+       "max_severity": ""
+      },
+      {
+       "ids": [
+        "GO-2022-0646"
+       ],
+       "aliases": [
+        "CVE-2020-8911",
+        "GHSA-f5pg-7wfw-84q9",
+        "GO-2022-0646"
+       ],
+       "max_severity": ""
+      }
+     ],
+     "vulnerabilities": [
+      {
+       "id": "GO-2022-0635",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Go",
+          "name": "github.com/aws/aws-sdk-go",
+          "purl": "pkg:golang/github.com/aws/aws-sdk-go"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "SEMVER"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "GO-2022-0646",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Go",
+          "name": "github.com/aws/aws-sdk-go",
+          "purl": "pkg:golang/github.com/aws/aws-sdk-go"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "SEMVER"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

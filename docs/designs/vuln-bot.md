@@ -235,7 +235,8 @@ For the image amendment:
 3.  **Images Mission Control builds itself.** They are skipped (I-12). Their
     base images (for example UBI) could have their own component later. Is
     that wanted, and where is the base image set?
-4.  **osv-scanner's report.** The field names used by the reader (group IDs
+4.  **osv-scanner's report.** Answered with osv-scanner 2.8.1 (see "What the
+    prototype changed"). The question was: the field names used by the reader (group IDs
     and aliases, the highest severity, image layer details) and the exit code
     for an image with no packages are confirmed against captured Mission
     Control reports in item 46, before the reader is written.
@@ -269,20 +270,20 @@ For the image amendment:
 | R-4 | Gradle-cache poisoning by bob is not treated as a risk. People with write access already hold the repository's secrets. | review |
 | R-5 | The Mend scan's configuration (URL, scope, bypass list) is the repository's concern. vuln-bot only reads the exported report. | review |
 | R-6 | Timing races between a merge and the nightly scan are accepted. A wrong `not-fixed-after-merge` costs one reopen and one label to retry. | review |
-| I-1 | Shipped images are a second finding source next to Mend. The two are merged by ID into one scan result before the planner. If either is unusable, the scan is unusable. | image amendment |
+| I-1 | Shipped images are a second finding source next to Mend. Their findings are added to Mend's in one scan result before the planner. If either is unusable, the scan is unusable. | image amendment, revised by the prototype |
 | I-2 | The repository writes the list of images it ships. vuln-bot does not derive it from `Chart.yaml`, because values override tags. | image amendment |
-| I-3 | One issue per vulnerability ID across both sources. An OSV group is named by its CVE ID or alias when it has one. | image amendment |
+| I-3 | One issue per shipped image version, with the ID `IMAGE:<NAME>:<TAG>`, listing its vulnerabilities. Mend findings keep one issue per vulnerability ID. | image amendment, revised by the prototype |
 | I-4 | Plain code chooses image versions, by scanning candidate tags. OSV's fixed package versions are shown, but never decide fix work. Amends U-5 for images. | image amendment |
 | I-5 | Candidates are on the current release line: same prefix and variant, ordered by version number, never by date. Prereleases and floating tags never count. | image amendment |
 | I-6 | Patch first, then minor if the component allows it, never major. Chart versions never cross a chart major. | image amendment |
-| I-7 | A candidate clears an ID only if its own scan no longer reports it, and it is refused if it adds an ID at or above the threshold. | image amendment |
+| I-7 | A candidate is taken when its own scan clears at least one of the image's IDs at or above the threshold and adds none. It need not clear all of them. Patch is tried first; minor is scanned only when patch is not taken. | image amendment, revised by the prototype |
 | I-8 | Each component declares, per level, whether a release is made through a tag pin, a subchart version, or not at all, in `vulnBot.images` in the repository's agent directory. | image amendment |
 | I-9 | Plain code applies tag targets at declared locations. Chart targets, and components marked `agent`, go to bob with the version fixed. bob is not started when nothing is left for it. | image amendment |
-| I-10 | An ID is fix work only when every image that carries it has a target that clears it, and Mend's part, if any, has a fix. | image amendment |
+| I-10 | An image is fix work when it has a target. It does not depend on other images or on Mend's findings. | image amendment, revised by the prototype |
 | I-11 | The fix text includes the image targets, so a new release retries a blocked ID without a label. U-11 is unchanged. | image amendment |
 | I-12 | Images the repository builds itself are not scanned. Mend covers their code dependencies. | image amendment |
 | I-13 | osv-scanner and crane are installed by the action, pinned by version and sha256. Images are pulled with crane and scanned as archives, with no Docker daemon. | image amendment |
-| I-14 | Publish records outcomes from `result.json` alone when no bob session ran, and refuses an image ID whose reported `to` differs from its target. | image amendment |
+| I-14 | Plain code's image updates count even when bob's session failed on other IDs, or when none ran. Publish refuses the change when an image's reported `to` differs from its target. | image amendment, revised by the prototype |
 
 ## Risks & Mitigations
 
@@ -442,7 +443,8 @@ For the image amendment:
 *   **When**: The nightly run starts.
 *   **Then**:
     *   The run opens the issue
-        `[vuln-bot] CVE-2026-1001 (high) in <package> <version> in docker.io/grafana/grafana:12.4.14`.
+        `[vuln-bot] IMAGE:GRAFANA:12.4.14 (high) in docker.io/grafana/grafana`,
+        which lists CVE-2026-1001.
     *   It scans `12.4.17`, the newest patch release. The scan no longer
         reports CVE-2026-1001 and adds no new High or Critical ID, so `12.4.17`
         is the target. `12.5.3` is not scanned, and `13.0.1` is never a
@@ -1009,6 +1011,43 @@ and prompt paragraph. To add a new input (PSIRT, advisories), add a reader that
 returns a Scan result. Neither change touches the planner or the publisher.
 
 ### Image findings (amendment, I-1 to I-14)
+
+#### What the prototype changed
+
+The first version was written after scanning the 19 public images of Mission
+Control's 28 with osv-scanner 2.8.1 and crane 0.22.1. Where the rest of this
+amendment differs from this section, this section holds.
+
+*   **One issue per image version, not per CVE (I-3, I-10).** The 19 images
+    have 297 different High and Critical IDs, and one image can have over 200.
+    An issue per ID would open hundreds, and an ID in several images could
+    be fixed only when every one of them had a release without it. A
+    repository can change an image's version, so that is what an issue tracks:
+    `[vuln-bot] IMAGE:GRAFANA:12.4.14 (high) in docker.io/grafana/grafana`.
+    When the tag changes, the old issue closes. If the new version still has
+    IDs at the threshold, it gets an issue of its own.
+*   **A target need not clear everything (I-7).** Grafana 12.4.18 clears 3 of
+    the 29 IDs in 12.4.14. Requiring all of them would mean no updates at all.
+*   **No merge by ID (I-1).** The two sources' IDs cannot overlap, so
+    `src/sources/merge.ts` (item 51) was not needed, and `Finding` has an
+    `image` instead of `images[]`.
+*   **Plain edits survive a failed bob session (I-14).** The patch and the
+    result then hold the tag edits alone.
+*   **bob's image work is checked** in the fix stage: the chart version and the
+    declared pins must be the target's, or the ID is `not-fixed`.
+*   **The report's shape.** Severity is `groups[].max_severity`, a score as
+    text, empty for an unscored group. Distribution advisories have IDs such
+    as `ALPINE-CVE-2026-1` with no plain CVE alias, so the CVE is read from
+    the ID. Exit codes 1 and 128 are as assumed.
+*   **Three images are scanned at a time,** not one.
+*   **Not built yet:** chart repositories at `oci://`.
+*   **Seen on the real charts:** the default tag rule does not parse nginx's
+    `1.31-alpine3.24-slim`, so that component needs a `tagPattern`. Grafana's
+    and Loki's chart repositories had no newer chart on the current chart
+    major with a newer patch or minor image, so `"minor": "chart"` finds
+    nothing for them today.
+
+#### Scope
 
 This amendment adds a second finding source: the container images a
 repository ships. The first target is `riptano/mission-control`, which ships
@@ -1827,7 +1866,7 @@ Each phase ends with `npm run typecheck` and `npm test` passing.
         *   `@earendil-works/pi-coding-agent` 1.5.2;
         *   `@earendil-works/pi-ai` 1.5.2;
         *   `typebox` 1.3.27;
-        *   `@ibm/bob` 2.1.0.
+        *   `@ibm/bob` 2.2.0.
     *   Dev dependencies:
         *   `typescript` 7.0.2;
         *   `@types/node` 22.20.5;

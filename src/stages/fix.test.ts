@@ -24,10 +24,10 @@ const finding: Finding = {
   fix: { available: true, text: "com.google.guava:guava:33.7.2", url: "" },
 };
 
-function setup(o: { scenario?: string; files?: Record<string, string>; env?: Record<string, string>; deadline?: number; headOverride?: string; settings?: unknown } = {}) {
+function setup(o: { scenario?: string; files?: Record<string, string>; env?: Record<string, string>; deadline?: number; headOverride?: string; settings?: unknown; findings?: Finding[] } = {}) {
   const repo = makeRepo(o.files ?? { "build.gradle": "plugins {}\n", "gradle.properties": "guavaVersion=33.4.8-jre\n" });
   const work = mkdtempSync(join(tmpdir(), "vuln-bot-fix-"));
-  const plan: Plan = { run: "9-1", mode: "full", scanSha: o.headOverride ?? repo.sha, fix: { ids: ["CVE-1"], findings: [finding] }, issueNumbers: { "CVE-1": 3 }, retryLabelSeen: [] };
+  const plan: Plan = { run: "9-1", mode: "full", scanSha: o.headOverride ?? repo.sha, fix: { ids: (o.findings ?? [finding]).map((f) => f.id), findings: o.findings ?? [finding] }, issueNumbers: { "CVE-1": 3 }, retryLabelSeen: [] };
   writeFileSync(join(work, "plan.json"), JSON.stringify(plan));
   const agentDir = join(work, "agent");
   writeFiles(agentDir, {
@@ -83,11 +83,11 @@ describe("the fix stage", { timeout: 60_000 }, () => {
     assert.equal(s.read(FIX_FILES.patch), "");
   });
 
-  test("a repository that is not Gradle: a config error", async () => {
-    const s = setup({ files: { "go.mod": "module x\n" } });
+  test("a repository with no known build: a config error", async () => {
+    const s = setup({ files: { "README.md": "x\n" } });
     assert.equal(await s.run(), 0);
     assert.equal(s.session().errorKind, "config");
-    assert.match(s.record().error, /not a Gradle build/);
+    assert.match(s.record().error, /no build vuln-bot knows \(Gradle, Go, npm, Helm\)/);
   });
 
   test("an invalid agent configuration: a config error", async () => {
@@ -124,5 +124,71 @@ describe("the fix stage", { timeout: 60_000 }, () => {
     assert.equal(await s.run(), 0);
     assert.equal(existsSync(join(s.work, "fix", FIX_FILES.result)), false);
     assert.match(s.record().resultError, /no ```json block/);
+  });
+});
+
+describe("the fix stage with images", { timeout: 60_000 }, () => {
+  const IMAGE = "IMAGE:GRAFANA:12.4.14";
+  const VALUES = "grafana:\n  tag: 12.4.14 # pinned\n";
+  const FILES = { "build.gradle": "plugins {}\n", "gradle.properties": "guavaVersion=33.4.8-jre\n", "values.yaml": VALUES };
+  const imageFinding = (path = "grafana.tag", edit: "plain" | "agent" = "plain"): Finding => ({
+    ...finding,
+    id: IMAGE,
+    libraries: [],
+    fix: { available: true, text: "docker.io/grafana/grafana 12.4.17", url: "" },
+    image: {
+      ref: "docker.io/grafana/grafana:12.4.14",
+      repository: "docker.io/grafana/grafana",
+      tag: "12.4.14",
+      digest: "sha256:1",
+      component: "grafana",
+      vulnerabilities: [],
+      target: { from: "12.4.14", to: "12.4.17", level: "patch", via: "tag", edit, tags: [{ file: "values.yaml", path }], digest: "sha256:2", clears: ["CVE-9"], remaining: 0 },
+    },
+  });
+  const answer = (...results: object[]) => ({ FAKE_FINAL_TEXT: `\`\`\`json\n${JSON.stringify({ results })}\n\`\`\`` });
+  const imageEntry = { id: IMAGE, status: "fixed", from: "12.4.14", to: "12.4.17", files: ["values.yaml"], note: "" };
+  const result = (s: ReturnType<typeof setup>) => JSON.parse(s.read(FIX_FILES.result)).results as Array<{ id: string; status: string; note: string }>;
+
+  test("only tag edits: no agent is started, and no known build is needed", async () => {
+    const s = setup({ files: { "values.yaml": VALUES }, findings: [imageFinding()] });
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.deepEqual(s.session(), { started: false, agent: false, treeChanged: true, endedBy: "finished", wallMs: 0, toolCalls: 0 });
+    assert.equal(existsSync(join(s.work, "agent.log")), false);
+    assert.match(s.read(FIX_FILES.patch), /-  tag: 12\.4\.14 # pinned\n\+  tag: 12\.4\.17 # pinned/);
+    assert.deepEqual(result(s).map((r) => [r.id, r.status]), [[IMAGE, "fixed"]]);
+  });
+
+  test("with Mend work too: one patch holds both, and the agent is asked only for its own", async () => {
+    const s = setup({ files: FILES, findings: [finding, imageFinding()] });
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.deepEqual(result(s).map((r) => r.id).sort(), ["CVE-1", IMAGE]);
+    assert.match(s.read(FIX_FILES.patch), /12\.4\.17/);
+    assert.match(s.read(FIX_FILES.patch), /33\.7\.2/);
+    assert.doesNotMatch(s.record().prompt, /IMAGE:/);
+    assert.match(s.record().prompt, /already been updated in `values\.yaml`/);
+  });
+
+  test("the agent fails: the patch and the result keep the tag edit alone", async () => {
+    const s = setup({ files: FILES, findings: [finding, imageFinding()], env: { FAKE_FINAL_TEXT: "I could not do it." } });
+    assert.equal(await s.run(), 0);
+    assert.deepEqual(result(s).map((r) => r.id), [IMAGE]);
+    assert.match(s.read(FIX_FILES.patch), /12\.4\.17/);
+    assert.doesNotMatch(s.read(FIX_FILES.patch), /33\.7\.2/, "the agent's half-done change is left out");
+  });
+
+  test("a pin that is not where it is declared goes to the agent, with the version fixed", async () => {
+    const s = setup({ files: FILES, findings: [imageFinding("agent.tag")], env: { ...answer(imageEntry), FAKE_WRITE: "values.yaml=agent:\\n  tag: 12.4.17\\n" } });
+    assert.equal(await s.run(), 0);
+    assert.match(s.record().plain.handedOver[IMAGE], /no value at agent\.tag/);
+    assert.match(s.record().prompt, /from `12\.4\.14` to exactly `12\.4\.17`/);
+    assert.deepEqual(result(s).map((r) => r.status), ["fixed"]);
+  });
+
+  test("the agent says it is done, but the pin is not there: not fixed", async () => {
+    const s = setup({ files: FILES, findings: [imageFinding("grafana.tag", "agent")], env: answer(imageEntry) });
+    assert.equal(await s.run(), 0);
+    assert.equal(result(s)[0]!.status, "not-fixed");
+    assert.match(result(s)[0]!.note, /reported this as done, but values\.yaml does not pin 12\.4\.17/);
   });
 });

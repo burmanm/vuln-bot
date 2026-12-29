@@ -9,13 +9,15 @@ import { decodeIssueMarker, encodeIssueMarker } from "../core/markers.ts";
 import { RETRY_LABEL } from "../core/render.ts";
 import type { Plan } from "../core/schemas.ts";
 import { FakeGitHub } from "../github/fake.ts";
+import { writeFiles } from "../testing/git-repo.ts";
+import { type FakeImageTools, fakeImageTools } from "../testing/image-tools.ts";
 import { runPlanStage } from "./plan.ts";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "..", "sources", "fixtures");
 const CHECKOUT = "/home/runner/work/cassandra-sidecar/cassandra-sidecar";
 const SHA = "e".repeat(40);
 
-function setup(extra: string[] = [], report = join(FIXTURES, "mend-small.json")) {
+function setup(extra: string[] = [], report = join(FIXTURES, "mend-small.json"), tools?: FakeImageTools) {
   const gh = new FakeGitHub({ repo: "o/r" });
   const work = mkdtempSync(join(tmpdir(), "vuln-bot-plan-"));
   const env: NodeJS.ProcessEnv = {
@@ -28,7 +30,7 @@ function setup(extra: string[] = [], report = join(FIXTURES, "mend-small.json"))
   };
   const args = ["--repo", "o/r", "--sha", SHA, "--checkout", CHECKOUT, "--report", report, "--runs-dir", join(work, "runs"), "--run-url", "https://github.test/o/r/actions/runs/555", ...extra];
   const err: string[] = [];
-  const run = () => runPlanStage(parseOptions(args, {}), { env, io: { stdout: () => {}, stderr: (t) => void err.push(t) }, fetch: gh.fetch, now: () => Date.UTC(2026, 10, 27, 2, 23) });
+  const run = () => runPlanStage(parseOptions(args, {}), { env, io: { stdout: () => {}, stderr: (t) => void err.push(t) }, fetch: gh.fetch, now: () => Date.UTC(2026, 10, 27, 2, 23) }, tools);
   const outputs = () =>
     Object.fromEntries(
       (existsSync(env.GITHUB_OUTPUT!) ? readFileSync(env.GITHUB_OUTPUT!, "utf8") : "")
@@ -159,4 +161,40 @@ test("plan.json goes to --plan when given", async () => {
   const args = ["--repo", "o/r", "--sha", SHA, "--checkout", CHECKOUT, "--report", join(FIXTURES, "mend-small.json"), "--runs-dir", join(s.work, "runs"), "--plan", file];
   assert.equal(await runPlanStage(parseOptions(args, {}), { env: s.env, io: { stdout: () => {}, stderr: () => {} }, fetch: s.gh.fetch }), 0);
   assert.equal((JSON.parse(readFileSync(file, "utf8")) as Plan).mode, "dry-run");
+});
+
+describe("the plan stage with images", () => {
+  const repo = "docker.io/grafana/grafana";
+  function withImages(images: Parameters<typeof fakeImageTools>[0], mode = "full") {
+    const dir = mkdtempSync(join(tmpdir(), "vuln-bot-plan-img-"));
+    writeFiles(dir, {
+      "images.txt": `${repo}:12.4.14\n`,
+      "agent/settings.json": JSON.stringify({ vulnBot: { images: { components: { grafana: { images: [repo], tags: [{ file: "values.yaml", path: "tag" }], patch: "tag", minor: "none" } } } } }),
+    });
+    return setup(["--mode", mode, "--images", join(dir, "images.txt"), "--agent-dir", join(dir, "agent")], undefined, fakeImageTools(images));
+  }
+
+  test("an image gets one issue with its CVEs and update, and is fix work next to Mend's IDs", async () => {
+    const s = withImages({ [`${repo}:12.4.14`]: ["CVE-2026-1", "CVE-2026-2"], [`${repo}:12.4.17`]: ["CVE-2026-2"] });
+    assert.equal(await s.run(), 0, s.err.join(""));
+    const issue = s.gh.issues.find((i) => i.title.includes("IMAGE:"))!;
+    assert.equal(issue.title, `[vuln-bot] IMAGE:GRAFANA:12.4.14 (high) in ${repo}`);
+    assert.match(issue.body, /clears 1 of the 2 below and adds none; 1 remain/);
+    assert.match(issue.body, /\| CVE.2026.1 \| high \| openssl/);
+    assert.doesNotMatch(issue.body + issue.comments.join(), /Mend/);
+    assert.equal(decodeIssueMarker(issue.body)?.id, "IMAGE:GRAFANA:12.4.14");
+    assert.deepEqual(s.plan().fix.ids, ["CVE-2026-102554", "CVE-2026-110879", "IMAGE:GRAFANA:12.4.14"]);
+    assert.equal(s.plan().fix.findings[2]!.image?.target?.to, "12.4.17");
+    assert.equal(s.record().images.scanned[0].outcome, "update to 12.4.17");
+  });
+
+  test("an image that cannot be scanned: no issue changes, not even for Mend's findings", async () => {
+    const s = withImages({ [`${repo}:12.4.14`]: "error" });
+    assert.equal(await s.run(), 1);
+    assert.equal(s.gh.issues.length, 0);
+    assert.match(s.record().scan.reason, /could not be scanned/);
+    assert.equal(s.outputs()["has-fix-work"], "false");
+  });
+
+  test("--ids takes an image's ID", () => assert.deepEqual(parseOptions(["--ids", "image:grafana:12.4.14"], {}).ids, ["IMAGE:GRAFANA:12.4.14"]));
 });

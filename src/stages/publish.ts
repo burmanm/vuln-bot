@@ -8,7 +8,8 @@
  *    outputs), not from a file.
  * 2. The fix stage's ending maps to an outcome per requested ID (the outcome
  *    table); only then is `result.json` read.
- * 3. For the IDs left: the result's schema, the claims, a non-empty patch,
+ * 3. For the IDs left: the result's schema, the claims, the image versions
+ *    (each must be the one the plan chose, I-14), a non-empty patch,
  *    its size, no gitlinks, nothing under `.github/`, `git apply --check`.
  *    A failure refuses every requested ID, naming the check.
  * 4. In `full` mode: re-read the issues and adopt an open bot PR that names
@@ -32,7 +33,7 @@ import { type Options, readAgentConfig } from "../config.ts";
 import { branchName, decodeIssueMarker, decodePrMarker, fixTextKey } from "../core/markers.ts";
 import { issueId } from "../core/planner.ts";
 import { type IssueStatus, prBody, RETRY_LABEL, stateComment, type SummaryRow, updatedIssueBody } from "../core/render.ts";
-import { type AttemptOutcome, canonicalId, type Finding, FixResult, type FixResultEntry, type IssueMarker, Plan, schemaErrors, Session } from "../core/schemas.ts";
+import { type AttemptOutcome, canonicalId, type Finding, FixResult, type FixResultEntry, type IssueMarker, isImageId, Plan, schemaErrors, Session } from "../core/schemas.ts";
 import { clientFromEnv } from "../github/client.ts";
 import { Repo, type RepoIssue } from "../github/repo.ts";
 import { appendSummary, writeRecord } from "../record.ts";
@@ -84,33 +85,60 @@ function readFixDir(dir: string | undefined): FixArtifacts | undefined {
 
 const all = (ids: readonly string[], outcome: IdOutcome["outcome"], reason: string): IdOutcome[] => ids.map((id) => ({ id, outcome, reason }));
 
+/** Why the session gives no usable result, or undefined when result.json decides. */
+function sessionEnding(s: Session, fix: FixArtifacts): Pick<IdOutcome, "outcome" | "reason"> | undefined {
+  const noResult = { outcome: "not-fixed" as const, reason: `no result${fix.resultError ? ` (${fix.resultError})` : ""}` };
+  if (s.agent === false) return fix.result === undefined ? noResult : undefined;
+  if (!s.started || (s.endedBy === "error" && s.errorKind === "config")) return { outcome: "none", reason: `the agent session did not start (${s.endedBy}${s.errorKind ? `/${s.errorKind}` : ""}); tried again next run` };
+  if (s.endedBy === "error" && !s.treeChanged) return { outcome: "none", reason: `the agent session failed (${s.errorKind ?? "unknown"}) before changing anything; tried again next run` };
+  if (s.endedBy !== "finished") return { outcome: "timed-out", reason: `the agent session ended: ${s.endedBy}${s.errorKind ? `/${s.errorKind}` : ""}` };
+  return fix.result === undefined ? noResult : undefined;
+}
+
 /**
  * The outcome table: the fix stage's ending first, then the result and the
  * patch checks. `patchCheck` runs the checks that need a checkout.
+ *
+ * An image that the plan gives to plain code (I-9) does not depend on the
+ * session: its entry counts even when the agent failed on the other IDs.
  */
-export function decideOutcomes(ids: readonly string[], fix: FixArtifacts | undefined, patchCheck: (patch: string) => { ok: true } | { ok: false; check: string; reason: string }): IdOutcome[] {
+export function decideOutcomes(ids: readonly string[], fix: FixArtifacts | undefined, patchCheck: (patch: string) => { ok: true } | { ok: false; check: string; reason: string }, findings: readonly Finding[] = []): IdOutcome[] {
   if (fix === undefined) return all(ids, "timed-out", "the fix job left no artifact (it was stopped or timed out)");
   if (fix.session === undefined) return all(ids, "refused", fix.sessionError ?? "no session.json");
-  const s = fix.session;
-  if (!s.started || (s.endedBy === "error" && s.errorKind === "config")) return all(ids, "none", `the agent session did not start (${s.endedBy}${s.errorKind ? `/${s.errorKind}` : ""}); tried again next run`);
-  if (s.endedBy === "error" && !s.treeChanged) return all(ids, "none", `the agent session failed (${s.errorKind ?? "unknown"}) before changing anything; tried again next run`);
-  if (s.endedBy !== "finished") return all(ids, "timed-out", `the agent session ended: ${s.endedBy}${s.errorKind ? `/${s.errorKind}` : ""}`);
-  if (fix.result === undefined) return all(ids, "not-fixed", `no result${fix.resultError ? ` (${fix.resultError})` : ""}`);
+  const targets = new Map(findings.flatMap((f) => (f.image?.target !== undefined ? [[canonicalId(f.id), f.image.target] as const] : [])));
+  const byId = new Map((fix.result?.results ?? []).map((r) => [canonicalId(r.id), r]));
+  const ending = sessionEnding(fix.session, fix);
+  const decided = new Set(ending === undefined ? ids : ids.filter((id) => targets.get(id)?.edit === "plain" && byId.get(id)?.status === "fixed"));
+  if (ending !== undefined && decided.size === 0) return all(ids, ending.outcome, ending.reason);
 
-  const claims = checkClaims(fix.result, ids);
+  const claims = checkClaims(fix.result!, ids);
   if (claims.errors.length > 0) return all(ids, "refused", `check claims: ${claims.errors.join("; ")}`);
-  const byId = new Map(fix.result.results.map((r) => [canonicalId(r.id), r]));
-  const fixed = ids.filter((id) => byId.get(id)?.status === "fixed");
+  const fixed = [...decided].filter((id) => byId.get(id)?.status === "fixed");
+  for (const id of fixed) {
+    const t = targets.get(id);
+    const to = byId.get(id)!.to;
+    if (t !== undefined && to !== t.to) return all(ids, "refused", `check target: ${id} was to go to ${t.to}, but the result says ${to || "nothing"}`);
+  }
   if (fixed.length > 0) {
     if (fix.patch.trim() === "") return all(ids, "refused", "check patch: the agent reported fixes, but the patch is empty");
     const check = patchCheck(fix.patch);
     if (!check.ok) return all(ids, "refused", `check ${check.check}: ${check.reason}`);
   }
   return ids.map((id) => {
+    if (!decided.has(id)) return { id, ...ending! };
     const entry = byId.get(id);
     if (entry === undefined) return { id, outcome: "not-fixed", reason: "no status" };
     return entry.status === "fixed" ? { id, outcome: "pr-opened", reason: "fixed", entry } : { id, outcome: "not-fixed", reason: entry.note.trim() || "not fixed", entry };
   });
+}
+
+/** GitHub refuses a PR title over 256 characters; the PR body lists every ID. */
+export function prSubject(prefix: string, ids: readonly string[]): string {
+  const sorted = [...ids].sort();
+  const title = (n: number) => `${prefix} Fix ${sorted.slice(0, n).join(", ")}${n < sorted.length ? ` and ${sorted.length - n} more` : ""}`;
+  let n = sorted.length;
+  while (n > 1 && title(n).length > 200) n--;
+  return title(n);
 }
 
 export async function runPublishStage(o: Options, ctx: StageContext): Promise<number> {
@@ -146,7 +174,7 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
   if (head !== o.sha) throw new Error(`the checkout is at ${head}, not the scanned commit ${o.sha}`);
   const fix = readFixDir(o.fixDir);
   record.session = fix?.session ?? null;
-  const outcomes = decideOutcomes(ids, fix, (patch) => checkPatch(patch, o.checkout));
+  const outcomes = decideOutcomes(ids, fix, (patch) => checkPatch(patch, o.checkout), [...findings.values()]);
   record.outcomes = outcomes;
   const fixedIds = outcomes.filter((x) => x.outcome === "pr-opened").map((x) => x.id);
   const results: FixResultEntry[] = outcomes.flatMap((x) => (x.entry !== undefined ? [x.entry] : []));
@@ -223,7 +251,7 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
       await repo.updateIssue(issue.number, { body: updatedIssueBody(current.body, f, marker, status) });
       // The agent's note explains its own not-fixed; any other outcome is explained by vuln-bot's reason.
       const note = outcome === "not-fixed" && x.entry !== undefined ? x.entry.note : x.reason;
-      await repo.comment(issue.number, outcome === "pr-opened" && attemptPr !== undefined ? stateComment({ kind: "pr-opened", pr: attemptPr }, o.runUrl) : stateComment({ kind: "attempt", outcome, note }, o.runUrl));
+      await repo.comment(issue.number, outcome === "pr-opened" && attemptPr !== undefined ? stateComment({ kind: "pr-opened", pr: attemptPr }, o.runUrl, isImageId(x.id)) : stateComment({ kind: "attempt", outcome, note }, o.runUrl, isImageId(x.id)));
       recorded.push(x.id);
       rows.push(row(x, f, issue.number, `recorded ${outcome}${attemptPr !== undefined ? ` (PR #${attemptPr})` : ""}`));
     } catch (e) {
@@ -292,7 +320,7 @@ async function openPr(a: {
   const userId = await repo.getBotUserId(slug);
   const login = `${slug}[bot]`;
   const email = `${userId}+${login}@users.noreply.github.com`;
-  const subject = `${settings.commitPrefix} Fix ${[...fixedIds].sort().join(", ")}`;
+  const subject = prSubject(settings.commitPrefix, fixedIds);
 
   applyPatch(a.patch, o.checkout);
   const identity = { ...process.env, GIT_AUTHOR_NAME: login, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: login, GIT_COMMITTER_EMAIL: email };

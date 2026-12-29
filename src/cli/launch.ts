@@ -14,7 +14,7 @@
  * - stdin is closed (pi waits while it is open); SIGTERM, SIGINT and SIGHUP
  *   are forwarded, so a cancelled job still writes its files; the exit code
  *   is the command's.
- * - The six path options are made absolute against the launcher's working
+ * - The path options are made absolute against the launcher's working
  *   directory, since pi runs elsewhere.
  */
 import { spawn } from "node:child_process";

@@ -4,7 +4,9 @@
  *
  * 1. `--on-default-branch false` forces `dry-run`: issues track the default
  *    branch only.
- * 2. An unusable report changes nothing and fails the run (CUJ 6).
+ * 2. An unusable report changes nothing and fails the run (CUJ 6). With
+ *    `--images`, the shipped images are scanned too, and an unusable image
+ *    scan counts the same (I-1).
  * 3. Unless the mode is `dry-run`, the actions are carried out in order:
  *    labels; opens, reopens and updates; closes; recorded attempts. A failed
  *    write is recorded and the stage goes on; it then exits 1, so the fix
@@ -18,10 +20,12 @@ import { dirname, join } from "node:path";
 import { type Action, plan, type PlanResult } from "../core/planner.ts";
 import type { SummaryRow } from "../core/render.ts";
 import { type Finding, type Plan, type ScanResult } from "../core/schemas.ts";
-import type { Options } from "../config.ts";
+import { type Options, readAgentConfig } from "../config.ts";
 import { clientFromEnv } from "../github/client.ts";
 import { Repo, type RepoIssue } from "../github/repo.ts";
 import { appendSummary, writeOutputs, writeRecord } from "../record.ts";
+import { type ImageTools, imageTools } from "../sources/image-tools.ts";
+import { scanImages } from "../sources/images.ts";
 import { readMend } from "../sources/mend.ts";
 import { errorText, runIdOf, type StageContext } from "./context.ts";
 
@@ -40,7 +44,18 @@ export function planPath(o: Pick<Options, "plan" | "runsDir">): string {
   throw new Error("give --plan or --runs-dir");
 }
 
-export async function runPlanStage(o: Options, ctx: StageContext): Promise<number> {
+/** The Mend report and, with `--images`, the image scan. Usable only when both are (I-1); their IDs never overlap (I-3). */
+async function readScan(o: Options & { report: string; sha: string }, ctx: StageContext, record: Record<string, unknown>, tools: ImageTools): Promise<ScanResult> {
+  const mend = readMend(o.report, o.checkout, o.sha);
+  if (!mend.usable || o.images === undefined) return mend;
+  const config = readAgentConfig(o.agentDir).settings.images ?? {};
+  const images = await scanImages({ list: o.images, checkout: o.checkout, config, threshold: o.severity, tools, log: (l) => ctx.io.stderr(`vuln-bot: image ${l}\n`) });
+  if (!images.usable) return images;
+  record.images = { scanned: images.images, skipped: images.skipped };
+  return { ...mend, findings: [...mend.findings, ...images.findings] };
+}
+
+export async function runPlanStage(o: Options, ctx: StageContext, tools: ImageTools = imageTools(ctx.env)): Promise<number> {
   const { env, io } = ctx;
   const now = ctx.now ?? Date.now;
   if (o.runsDir === undefined) throw new Error("give --runs-dir, where run records go");
@@ -70,7 +85,7 @@ export async function runPlanStage(o: Options, ctx: StageContext): Promise<numbe
   if (o.sha === undefined) throw new Error("give --sha, the scanned commit");
   if (o.report === undefined) throw new Error("give --report, the Mend report");
 
-  const scan: ScanResult = readMend(o.report, o.checkout, o.sha);
+  const scan = await readScan({ ...o, report: o.report, sha: o.sha }, ctx, record, tools);
   if (!scan.usable) {
     record.scan = scan;
     writeOutputs({ mode, ids: "", "has-fix-work": "false" }, env);

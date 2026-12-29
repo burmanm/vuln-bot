@@ -8,7 +8,7 @@
  */
 import { fixTextKey, issueTitle, titleId } from "./markers.ts";
 import { type IssueStatus, issueBody, RETRY_LABEL, type StateComment, stateComment, updatedIssueBody } from "./render.ts";
-import { type AttemptOutcome, atLeast, canonicalId, type Finding, type IssueMarker, type LastAttempt, type Mode, type Severity, type UsableScan } from "./schemas.ts";
+import { type AttemptOutcome, atLeast, canonicalId, type Finding, type IssueMarker, isImageId, type LastAttempt, type Mode, type Severity, type UsableScan } from "./schemas.ts";
 
 export const BOT_LABEL = "vuln-bot";
 
@@ -110,7 +110,7 @@ export function plan(input: PlanInput): PlanResult {
   const inScope = (id: string) => only === undefined || only.has(id);
   const findings = new Map(scan.findings.map((f) => [canonicalId(f.id), f]));
   const issues = indexIssues(input.issues);
-  const comment = (c: StateComment) => stateComment(c, run.url);
+  const comment = (id: string, c: StateComment) => stateComment(c, run.url, isImageId(id));
 
   const actions: Action[] = [{ kind: "ensure-labels", labels: [BOT_LABEL, RETRY_LABEL], reason: "the labels the plan stage uses" }];
   const fixIds: string[] = [];
@@ -133,7 +133,7 @@ export function plan(input: PlanInput): PlanResult {
         id,
         title: issueTitle(f),
         body: issueBody(f, marker, f.fix.available ? { kind: "fixable" } : { kind: "no-fix" }),
-        comment: comment({ kind: "opened", sha: scan.sha }),
+        comment: comment(id, { kind: "opened", sha: scan.sha }),
         reason: `reported at ${f.severity}, no bot issue yet`,
       });
       decideFix(id, f, undefined, undefined, false);
@@ -153,7 +153,7 @@ export function plan(input: PlanInput): PlanResult {
           kind: "close-issue",
           id,
           number: issue.number,
-          comment: below ? comment({ kind: "closed-below-threshold", severity: f.severity }) : comment({ kind: "closed-not-reported", sha: scan.sha }),
+          comment: below ? comment(id, { kind: "closed-below-threshold", severity: f.severity }) : comment(id, { kind: "closed-not-reported", sha: scan.sha }),
           reason: below ? `severity is now ${f.severity}, below the threshold ${config.severity}` : `no longer reported at ${scan.sha}`,
         });
         if (prOpen) actions.push({ kind: "note-pr", id, number: issue.number, pr: pr.number, note: "obsolete", reason: `PR #${pr.number} is open, but its vulnerability is no longer reported` });
@@ -189,7 +189,7 @@ export function plan(input: PlanInput): PlanResult {
         id,
         number: issue.number,
         ...(recorded === undefined ? changes : {}),
-        comment: comment({ kind: "reopened", sha: scan.sha, ...(mergedPr !== undefined ? { mergedPr } : {}) }),
+        comment: comment(id, { kind: "reopened", sha: scan.sha, ...(mergedPr !== undefined ? { mergedPr } : {}) }),
         reason: mergedPr !== undefined ? `reported again after PR #${mergedPr} was merged` : "reported again",
       });
     } else if (recorded === undefined && (newTitle !== undefined || newBody !== undefined)) {
@@ -205,7 +205,7 @@ export function plan(input: PlanInput): PlanResult {
         pr: recorded.pr,
         body,
         ...(newTitle !== undefined ? { title: newTitle } : {}),
-        ...(reopenedWithComment ? {} : { comment: comment({ kind: "attempt", outcome: recorded.outcome, pr: recorded.pr }) }),
+        ...(reopenedWithComment ? {} : { comment: comment(id, { kind: "attempt", outcome: recorded.outcome, pr: recorded.pr }) }),
         reason: recorded.reason,
       });
     }
@@ -240,7 +240,7 @@ export function plan(input: PlanInput): PlanResult {
     const last = marker?.lastAttempt;
     let why: string;
     if (last === undefined) why = "no recorded attempt";
-    else if (last.fixText !== fixTextKey(f.fix.text)) why = "Mend's fix text changed since the last attempt";
+    else if (last.fixText !== fixTextKey(f.fix.text)) why = `${isImageId(id) ? "the image's update" : "Mend's fix text"} changed since the last attempt`;
     else if (labelled) why = `the issue has the label ${RETRY_LABEL}`;
     else {
       fixReasons[id] = `last attempt ${last.outcome}; waiting for a new fix text or the label ${RETRY_LABEL}`;

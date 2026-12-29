@@ -1,0 +1,1130 @@
+{
+ "results": [
+  {
+   "source": {
+    "path": "/var/lib/dpkg/status.d/gcc-14-base",
+    "type": "os"
+   },
+   "packages": [
+    {
+     "package": {
+      "name": "gcc-14",
+      "os_package_name": "gcc-14-base",
+      "version": "14.2.0-19",
+      "ecosystem": "Debian:13",
+      "purl": "pkg:deb/debian/gcc-14-base@14.2.0-19?arch=amd64&distro=13&source=gcc-14",
+      "image_origin_details": {
+       "index": 20
+      }
+     },
+     "groups": [
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-102010"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-102010"
+       ],
+       "max_severity": "7.0"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-114690"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-114690"
+       ],
+       "max_severity": "6.2"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-114691"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-114691"
+       ],
+       "max_severity": "5.9"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-115455"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-115455"
+       ],
+       "max_severity": "6.5"
+      }
+     ],
+     "vulnerabilities": [
+      {
+       "id": "DEBIAN-CVE-2026-102010",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-3"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-114690",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-4"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-114691",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-4"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-115455",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-4"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "source": {
+    "path": "/var/lib/dpkg/status.d/libgcc-s1",
+    "type": "os"
+   },
+   "packages": [
+    {
+     "package": {
+      "name": "gcc-14",
+      "os_package_name": "libgcc-s1",
+      "version": "14.2.0-19",
+      "ecosystem": "Debian:13",
+      "purl": "pkg:deb/debian/libgcc-s1@14.2.0-19?arch=amd64&distro=13&source=gcc-14",
+      "image_origin_details": {
+       "index": 19
+      }
+     },
+     "groups": [
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-102010"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-102010"
+       ],
+       "max_severity": "7.0"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-114690"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-114690"
+       ],
+       "max_severity": "6.2"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-114691"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-114691"
+       ],
+       "max_severity": "5.9"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-115455"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-115455"
+       ],
+       "max_severity": "6.5"
+      }
+     ],
+     "vulnerabilities": [
+      {
+       "id": "DEBIAN-CVE-2026-102010",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-3"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-114690",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-4"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-114691",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-4"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-115455",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-4"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "source": {
+    "path": "/var/lib/dpkg/status.d/libgomp1",
+    "type": "os"
+   },
+   "packages": [
+    {
+     "package": {
+      "name": "gcc-14",
+      "os_package_name": "libgomp1",
+      "version": "14.2.0-19",
+      "ecosystem": "Debian:13",
+      "purl": "pkg:deb/debian/libgomp1@14.2.0-19?arch=amd64&distro=13&source=gcc-14",
+      "image_origin_details": {
+       "index": 17
+      }
+     },
+     "groups": [
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-102010"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-102010"
+       ],
+       "max_severity": "7.0"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-114690"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-114690"
+       ],
+       "max_severity": "6.2"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-114691"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-114691"
+       ],
+       "max_severity": "5.9"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-115455"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-115455"
+       ],
+       "max_severity": "6.5"
+      }
+     ],
+     "vulnerabilities": [
+      {
+       "id": "DEBIAN-CVE-2026-102010",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-3"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-114690",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-4"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-114691",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-4"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-115455",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-4"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "source": {
+    "path": "/var/lib/dpkg/status.d/libssl3t64",
+    "type": "os"
+   },
+   "packages": [
+    {
+     "package": {
+      "name": "openssl",
+      "os_package_name": "libssl3t64",
+      "version": "3.5.7-1~deb13u3",
+      "ecosystem": "Debian:13",
+      "purl": "pkg:deb/debian/libssl3t64@3.5.7-1~deb13u3?arch=amd64&distro=13&source=openssl",
+      "image_origin_details": {
+       "index": 14
+      }
+     },
+     "groups": [
+      {
+       "ids": [
+        "DSA-6682-1"
+       ],
+       "aliases": [
+        "DSA-6682-1"
+       ],
+       "max_severity": ""
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-107493"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-107493"
+       ],
+       "max_severity": "7.7"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-107494"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-107494"
+       ],
+       "max_severity": "7.5"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-107496"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-107496"
+       ],
+       "max_severity": "7.5"
+      }
+     ],
+     "vulnerabilities": [
+      {
+       "id": "DSA-6682-1",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "openssl",
+          "purl": "pkg:deb/debian/openssl?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-1~deb13u1"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-107493",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:12",
+          "name": "openssl",
+          "purl": "pkg:deb/debian/openssl?arch=source&distro=bookworm"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "openssl",
+          "purl": "pkg:deb/debian/openssl?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-1~deb13u1"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-107494",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "openssl",
+          "purl": "pkg:deb/debian/openssl?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-1~deb13u1"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "openssl",
+          "purl": "pkg:deb/debian/openssl?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.6.5-2"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-107496",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:12",
+          "name": "openssl",
+          "purl": "pkg:deb/debian/openssl?arch=source&distro=bookworm"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "openssl",
+          "purl": "pkg:deb/debian/openssl?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "3.5.10-1~deb13u1"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "source": {
+    "path": "/var/lib/dpkg/status.d/libstdc++6",
+    "type": "os"
+   },
+   "packages": [
+    {
+     "package": {
+      "name": "gcc-14",
+      "os_package_name": "libstdc++6",
+      "version": "14.2.0-19",
+      "ecosystem": "Debian:13",
+      "purl": "pkg:deb/debian/libstdc%2B%2B6@14.2.0-19?arch=amd64&distro=13&source=gcc-14",
+      "image_origin_details": {
+       "index": 18
+      }
+     },
+     "groups": [
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-102010"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-102010"
+       ],
+       "max_severity": "7.0"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-114690"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-114690"
+       ],
+       "max_severity": "6.2"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-114691"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-114691"
+       ],
+       "max_severity": "5.9"
+      },
+      {
+       "ids": [
+        "DEBIAN-CVE-2026-115455"
+       ],
+       "aliases": [
+        "DEBIAN-CVE-2026-115455"
+       ],
+       "max_severity": "6.5"
+      }
+     ],
+     "vulnerabilities": [
+      {
+       "id": "DEBIAN-CVE-2026-102010",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-3"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-114690",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-4"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-114691",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-4"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "id": "DEBIAN-CVE-2026-115455",
+       "affected": [
+        {
+         "package": {
+          "ecosystem": "Debian:13",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=trixie"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        },
+        {
+         "package": {
+          "ecosystem": "Debian:14",
+          "name": "gcc-14",
+          "purl": "pkg:deb/debian/gcc-14?arch=source&distro=forky"
+         },
+         "ranges": [
+          {
+           "events": [
+            {
+             "introduced": "0"
+            },
+            {
+             "fixed": "14.4.0-4"
+            }
+           ],
+           "type": "ECOSYSTEM"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

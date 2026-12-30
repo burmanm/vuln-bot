@@ -5,7 +5,7 @@
  * Only text written here, and the run URL the workflow passes, is live.
  */
 import { breakIssueRefs, codeSpan, safeLine, safeSummary, safeText, tableCell } from "./markdown.ts";
-import { encodeIssueMarker, encodePrMarker, neutralizeMarkers, replaceMarkerLine, replaceStatusBlock, STATUS_CLOSE, STATUS_OPEN } from "./markers.ts";
+import { ciMarker, encodeIssueMarker, encodePrMarker, neutralizeMarkers, replaceMarkerLine, replaceStatusBlock, STATUS_CLOSE, STATUS_OPEN } from "./markers.ts";
 import { type AttemptOutcome, type Finding, type FixResultEntry, type ImageInfo, type IssueMarker, isImageId, type PrMarker, type Severity, type Tracker } from "./schemas.ts";
 
 export const RETRY_LABEL = "vuln-bot/retry-update";
@@ -267,6 +267,27 @@ export function prBody(results: readonly FixResultEntry[], findings: readonly Fi
     ...fixes,
     "",
     encodePrMarker(marker),
+    "",
+  ].join("\n");
+}
+
+/** The comment a correction leaves on the PR (C-4). `pushed`: the branch has a new commit. */
+export function ciComment(o: { failures: ReadonlyArray<{ workflow: string; job: string }>; pushed: boolean; undone: readonly FixResultEntry[]; notes: readonly FixResultEntry[]; why?: string; run: string; runUrl?: string }): string {
+  const list = (entries: readonly FixResultEntry[]) => entries.map((r) => `- ${cell(r.id)} (${r.status}): ${r.note.trim() === "" ? "no note" : inert(r.note, { indent: 2, inline: true })}`);
+  const jobs = o.failures.map((f) => `${cell(f.workflow)}: ${cell(f.job)}`).join(", ");
+  return [
+    `CI failed on this PR (${jobs}), and vuln-bot gave the logs to its agent${runLink(o.runUrl)}.`,
+    "",
+    ...(o.pushed
+      ? [
+          o.undone.length > 0 ? "It pushed a commit that undoes the updates below, and they are no longer part of this PR." : "It pushed a commit that corrects the change.",
+          ...(o.undone.length > 0 ? ["", ...list(o.undone)] : ["", ...list(o.notes)]),
+          "",
+          "CI runs again on it. vuln-bot corrects a PR once: if CI still fails, it is for a person to look at.",
+        ]
+      : [`Nothing was pushed${o.why !== undefined ? `: ${inert(o.why, { inline: true })}` : "."}`, ...(o.notes.length > 0 ? ["", ...list(o.notes)] : []), "", "vuln-bot corrects a PR once, so this is for a person to look at. To try once more, run the workflow by hand with this PR's number and retry on."]),
+    "",
+    ciMarker(o.run),
     "",
   ].join("\n");
 }

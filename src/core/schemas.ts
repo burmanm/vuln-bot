@@ -276,6 +276,40 @@ export const PrMarker = Type.Object(
 );
 export type PrMarker = Static<typeof PrMarker>;
 
+export const FixResultEntry = Type.Object(
+  {
+    id: Type.String({ minLength: 1 }),
+    status: Type.Enum(["fixed", "not-fixed"] as const),
+    from: Type.String(),
+    to: Type.String(),
+    files: Type.Array(Type.String()),
+    note: Type.String(),
+  },
+  { additionalProperties: false },
+);
+export type FixResultEntry = Static<typeof FixResultEntry>;
+
+/** One failed CI job of a bot PR, with the part of its log that shows why (C-2). */
+export const CiFailure = Type.Object(
+  { workflow: Type.String(), job: Type.String(), step: Type.Optional(Type.String()), log: Type.String() },
+  { additionalProperties: false },
+);
+export type CiFailure = Static<typeof CiFailure>;
+
+/** Set when the run corrects a bot PR whose CI failed (C-3): `scanSha` is then the PR's head. */
+export const CiWork = Type.Object(
+  {
+    pr: Type.Integer({ minimum: 1 }),
+    /** The scanned commit the PR was made on. */
+    baseSha: Sha,
+    /** What was reported when the PR was opened. */
+    results: Type.Array(FixResultEntry),
+    failures: Type.Array(CiFailure, { minItems: 1 }),
+  },
+  { additionalProperties: false },
+);
+export type CiWork = Static<typeof CiWork>;
+
 /** `plan.json`: written by the plan stage, read by fix and publish. */
 export const Plan = Type.Object(
   {
@@ -290,6 +324,7 @@ export const Plan = Type.Object(
     /** Code scanning alert per ID, with the `alerts` tracker. */
     alertNumbers: Type.Optional(Type.Record(Type.String(), Type.Integer({ minimum: 1 }))),
     retryLabelSeen: Type.Array(Type.String()),
+    ci: Type.Optional(CiWork),
   },
   { additionalProperties: false },
 );
@@ -316,19 +351,6 @@ export const Session = Type.Object(
   { additionalProperties: false },
 );
 export type Session = Static<typeof Session>;
-
-export const FixResultEntry = Type.Object(
-  {
-    id: Type.String({ minLength: 1 }),
-    status: Type.Enum(["fixed", "not-fixed"] as const),
-    from: Type.String(),
-    to: Type.String(),
-    files: Type.Array(Type.String()),
-    note: Type.String(),
-  },
-  { additionalProperties: false },
-);
-export type FixResultEntry = Static<typeof FixResultEntry>;
 
 /** `result.json`: the agent's final JSON block, parsed by plain code in the fix stage. */
 export const FixResult = Type.Object({ results: Type.Array(FixResultEntry) }, { additionalProperties: false });

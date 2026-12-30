@@ -14,7 +14,7 @@
  * verified on the first merged bot PR; see the design's Risks table).
  */
 import { createHash } from "node:crypto";
-import { gunzipSync } from "node:zlib";
+import { crc32, gunzipSync } from "node:zlib";
 import type { FetchLike } from "./client.ts";
 
 export interface FakeIssue {
@@ -41,9 +41,56 @@ export interface FakePull {
   /** The head repository, when it is a fork. */
   fork?: string;
   author?: string;
-  commits?: Array<{ author: string; verified: boolean; message: string }>;
+  commits?: Array<{ author: string; verified: boolean; message: string; sha?: string; parents?: string[] }>;
+  headSha?: string;
+  comments?: Array<{ author: string; body: string }>;
   /** What the diff media type returns. */
   diff?: string;
+}
+
+export interface FakeRun {
+  id: number;
+  name: string;
+  workflowId: number;
+  headSha: string;
+  branch: string;
+  event?: string;
+  status?: string;
+  path?: string;
+  fork?: string;
+  jobs?: Array<{ id: number; name: string; status?: string; conclusion: string | null; steps?: Array<{ name: string; conclusion: string | null; started_at: string | null }>; log?: string }>;
+  /** Files by artifact name; `expired` ones are listed but cannot be downloaded. */
+  artifacts?: Record<string, { files: Record<string, string>; expired?: boolean }>;
+}
+
+/** A zip archive with its files stored, as far as `unzip` needs it. */
+export function zip(files: Readonly<Record<string, string>>): Buffer {
+  const parts: Buffer[] = [];
+  const index: Buffer[] = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const data = Buffer.from(text);
+    const n = Buffer.from(name);
+    const common = Buffer.alloc(26);
+    common.writeUInt16LE(20, 0);
+    common.writeUInt32LE(crc32(data), 10);
+    common.writeUInt32LE(data.length, 14);
+    common.writeUInt32LE(data.length, 18);
+    common.writeUInt16LE(n.length, 22);
+    const local = Buffer.concat([Buffer.from("PK\x03\x04", "latin1"), common, n, data]);
+    const tail = Buffer.alloc(14);
+    tail.writeUInt32LE(offset, 10);
+    index.push(Buffer.concat([Buffer.from("PK\x01\x02\x14\x00", "latin1"), common, tail, n]));
+    parts.push(local);
+    offset += local.length;
+  }
+  const directory = Buffer.concat(index);
+  const end = Buffer.alloc(18);
+  end.writeUInt16LE(index.length, 4);
+  end.writeUInt16LE(index.length, 6);
+  end.writeUInt32LE(directory.length, 8);
+  end.writeUInt32LE(offset, 12);
+  return Buffer.concat([...parts, directory, Buffer.from("PK\x05\x06", "latin1"), end]);
 }
 
 /** A code scanning alert. Like GitHub, it is the same alert while rule, path and fingerprint are. */
@@ -92,6 +139,7 @@ export class FakeGitHub {
   defaultBranch = "main";
   issues: FakeIssue[] = [];
   pulls: FakePull[] = [];
+  runs: FakeRun[] = [];
   labels = new Map<string, string>();
   /** Open Dependabot alerts, as the REST API returns them. */
   dependabotAlerts: unknown[] = [];
@@ -195,7 +243,7 @@ export class FakeGitHub {
   }
 
   private restPull(p: FakePull) {
-    return { number: p.number, state: p.state, merged: p.merged, title: p.title, body: p.body, html_url: `https://github.test/${this.repo}/pull/${p.number}`, user: { login: p.author ?? "vuln-bot-app[bot]" }, head: { ref: p.head, repo: { full_name: p.fork ?? this.repo } }, base: { ref: p.base } };
+    return { number: p.number, state: p.state, merged: p.merged, title: p.title, body: p.body, html_url: `https://github.test/${this.repo}/pull/${p.number}`, user: { login: p.author ?? "vuln-bot-app[bot]" }, head: { ref: p.head, sha: p.headSha ?? "", repo: { full_name: p.fork ?? this.repo } }, base: { ref: p.base } };
   }
 
   /** An analysis replaces the last one: alerts it lacks are fixed, and a dismissed one stays dismissed. */
@@ -304,7 +352,20 @@ export class FakeGitHub {
       const pull = this.pulls.find((i) => i.number === Number(x![1]));
       if (!issue && !pull) return json(404, { message: "Not Found" });
       issue?.comments.push(String(body.body));
+      if (pull) (pull.comments ??= []).push({ author: "vuln-bot-app[bot]", body: String(body.body) });
       return json(201, { id: this.nextNumber++, body: body.body });
+    }
+    if (r.method === "GET" && (x = new RegExp(`^${base}/issues/(\\d+)/comments$`).exec(p))) {
+      const pull = this.pulls.find((i) => i.number === Number(x![1]));
+      return this.list((pull?.comments ?? []).map((c) => ({ user: { login: c.author }, body: c.body })), u);
+    }
+    if (r.method === "GET" && p.startsWith(`${base}/actions/`)) return this.actions(p.slice(base.length + 9), u);
+    if (r.method === "PATCH" && (x = new RegExp(`^${base}/pulls/(\\d+)$`).exec(p))) {
+      const pull = this.pulls.find((i) => i.number === Number(x![1]));
+      if (!pull) return json(404, { message: "Not Found" });
+      if (body.title !== undefined) pull.title = String(body.title);
+      if (body.body !== undefined) pull.body = String(body.body);
+      return json(200, this.restPull(pull));
     }
     if (r.method === "POST" && p === `${base}/labels`) {
       const name = String(body.name);
@@ -331,7 +392,7 @@ export class FakeGitHub {
     }
     if (r.method === "GET" && (x = new RegExp(`^${base}/pulls/(\\d+)/commits$`).exec(p))) {
       const pull = this.pulls.find((pl) => pl.number === Number(x![1]));
-      return pull ? this.list((pull.commits ?? []).map((c) => ({ author: { login: c.author }, commit: { message: c.message, verification: { verified: c.verified } } })), u) : json(404, { message: "Not Found" });
+      return pull ? this.list((pull.commits ?? []).map((c) => ({ sha: c.sha ?? "", author: { login: c.author }, parents: (c.parents ?? []).map((sha) => ({ sha })), commit: { message: c.message, verification: { verified: c.verified } } })), u) : json(404, { message: "Not Found" });
     }
     if (r.method === "GET" && (x = new RegExp(`^${base}/pulls/(\\d+)$`).exec(p))) {
       const pull = this.pulls.find((pl) => pl.number === Number(x![1]));
@@ -369,6 +430,37 @@ export class FakeGitHub {
       return id === undefined ? json(404, { message: "Not Found" }) : json(200, { login, id, type: "Bot" });
     }
     return json(404, { message: `fake GitHub: no route for ${r.method} ${p}` });
+  }
+
+  /** Runs, jobs, logs and artifacts (`path` starts after `/actions/`). */
+  private actions(path: string, u: URL): Response {
+    const run = (r: FakeRun) => ({ id: r.id, workflow_id: r.workflowId, name: r.name, event: r.event ?? "pull_request", status: r.status ?? "completed", path: r.path ?? `.github/workflows/${r.workflowId}.yml`, head_branch: r.branch, head_repository: { full_name: r.fork ?? this.repo } });
+    let x: RegExpExecArray | null;
+    if (path === "runs") return json(200, { workflow_runs: this.runs.filter((r) => r.headSha === u.searchParams.get("head_sha")).map(run) });
+    if ((x = /^workflows\/(\d+)\/runs$/.exec(path))) {
+      const found = this.runs.filter((r) => r.workflowId === Number(x![1]) && r.branch === u.searchParams.get("branch") && (r.status ?? "completed") === u.searchParams.get("status")).sort((a, b) => b.id - a.id);
+      return json(200, { workflow_runs: found.slice(0, Number(u.searchParams.get("per_page"))).map(run) });
+    }
+    if ((x = /^jobs\/(\d+)\/logs$/.exec(path))) {
+      const job = this.runs.flatMap((r) => r.jobs ?? []).find((j) => j.id === Number(x![1]));
+      return job?.log === undefined ? json(404, { message: "Not Found" }) : new Response(job.log, { status: 200 });
+    }
+    const artifacts = this.runs.flatMap((r) => Object.entries(r.artifacts ?? {}).map(([name, a], i) => ({ run: r.id, id: r.id * 10 + i, name, expired: a.expired ?? false, files: a.files })));
+    if ((x = /^artifacts\/(\d+)\/zip$/.exec(path))) {
+      const a = artifacts.find((y) => y.id === Number(x![1]));
+      return a === undefined || a.expired ? json(410, { message: "Artifact has expired" }) : new Response(new Uint8Array(zip(a.files)), { status: 200 });
+    }
+    if ((x = /^runs\/(\d+)(\/jobs|\/artifacts)?$/.exec(path))) {
+      const r = this.runs.find((y) => y.id === Number(x![1]));
+      if (r === undefined) return json(404, { message: "Not Found" });
+      if (x[2] === undefined) return json(200, run(r));
+      if (x[2] === "/artifacts") return json(200, { artifacts: artifacts.filter((a) => a.run === r.id && a.name === u.searchParams.get("name")).map(({ id, name, expired }) => ({ id, name, expired })) });
+      const jobs = (r.jobs ?? []).map(({ log: _, ...j }) => ({ status: "completed", ...j }));
+      const page = Number(u.searchParams.get("page") ?? 1);
+      const per = this.pageSize ?? 100;
+      return json(200, { total_count: jobs.length, jobs: jobs.slice((page - 1) * per, page * per) });
+    }
+    return json(404, { message: `fake GitHub: no route for actions/${path}` });
   }
 
   private graphql(body: Record<string, unknown>): Response {

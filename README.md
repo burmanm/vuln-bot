@@ -31,9 +31,10 @@ vulnerability, vuln-bot reopens its issue.
 
 The bookkeeping and every GitHub write are plain TypeScript; the agent only
 chooses the version and changes the build. vuln-bot runs the repository's own
-[checks](docs/installing.md#checks) on the change before it opens a PR. The stages run as the `/vuln-bot`
-command of a pi package (`pi-vuln/`), started by the composite action in
-`action/`.
+[checks](docs/installing.md#checks) on the change before it opens a PR, and can
+give [CI failures](docs/installing.md#ci-failures-optional) on that PR back to
+the agent once. The stages run as the `/vuln-bot` command of a pi package
+(`pi-vuln/`), started by the composite action in `action/`.
 
 - Design: [docs/designs/vuln-bot.md](docs/designs/vuln-bot.md)
 - Installing it in a repository: [docs/installing.md](docs/installing.md)
@@ -50,7 +51,7 @@ command of a pi package (`pi-vuln/`), started by the composite action in
 | `src/ecosystems/` | Gradle, Go, npm and Helm detection and their prompt paragraphs |
 | `src/github/` | The GitHub client, repository operations, and a fetch-level fake for tests |
 | `src/agent/` | The ACP runner, the fix prompt and result parsing |
-| `src/stages/` | The plan, fix and publish stages, trying Dependabot's PRs (`dependabot-updates.ts`), and the repository's checks (`checks.ts`) |
+| `src/stages/` | The plan, fix and publish stages, trying Dependabot's PRs (`dependabot-updates.ts`), the repository's checks (`checks.ts`), and a PR whose CI failed (`plan-ci.ts`, `correct.ts`) |
 | `src/cli/` | The CLI and the pi launcher |
 | `pi-vuln/` | The pi package with the `/vuln-bot` command |
 | `agent/` | The default agent directory (`settings.json`, `acp.json`) |

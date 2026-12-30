@@ -9,6 +9,7 @@
 #
 # Jobs and what each holds (G-5, R-1):
 #   scan-plan  the repository's Mend secrets; GITHUB_TOKEN with issues: write
+#   ci-plan    GITHUB_TOKEN with read permissions: a bot PR's failed CI jobs and their logs
 #   fix        BOB_API_KEY; GITHUB_TOKEN with contents: read (bob controls this VM)
 #   publish    the App's write token (not in dry-run); never runs repository code
 name: vuln-bot
@@ -28,21 +29,33 @@ on:
         type: string
         required: false
       retry:
-        description: "Alerts tracker: try the given ids again, whatever their last attempt was"
+        description: "Try the given ids (alerts tracker) or the given PR again, whatever came of the last attempt"
         type: boolean
         default: false
+      pr:
+        description: "Skip the scan, and give the failed CI of this bot PR (its number) to the agent"
+        type: string
+        required: false
+  # REPOSITORY, optional: the CI workflows whose failures on a bot PR go back to
+  # the agent, by name; the jobs are in vulnBot.ci (docs/installing.md, "CI
+  # failures"). The run uses this file from the default branch.
+  # workflow_run:
+  #   workflows: ["CI"]
+  #   types: [completed]
+  #   branches: ["vuln-bot/**"]
 
 permissions: {}
 
-# A newer pending run replaces an older pending one in the same group.
+# A newer pending run replaces an older pending one in the same group, so a
+# bot PR's CI has a group of its own.
 concurrency:
-  group: vuln-bot
+  group: vuln-bot${{ github.event_name == 'workflow_run' && format('-{0}', github.event.workflow_run.head_branch) || inputs.pr && format('-pr-{0}', inputs.pr) || '' }}
   cancel-in-progress: false
 
 jobs:
   scan-plan:
     # Scheduled runs do nothing until VULN_BOT_MODE is set.
-    if: github.event_name != 'schedule' || vars.VULN_BOT_MODE != ''
+    if: (github.event_name == 'schedule' && vars.VULN_BOT_MODE != '') || (github.event_name == 'workflow_dispatch' && inputs.pr == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # REPOSITORY: with vulnBot.tracker "alerts", security-events: write in place
@@ -136,9 +149,65 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # The failed CI of a bot PR goes back to the agent, once per PR (C-1 to C-6).
+  # workflow_run also fires for PRs from forks: those are left out here, and the
+  # stage checks the PR again.
+  ci-plan:
+    if: (github.event_name == 'workflow_run' && vars.VULN_BOT_MODE != '' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'vuln-bot/')) || inputs.pr != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      mode: ${{ steps.plan.outputs.mode }}
+      ids: ${{ steps.plan.outputs.ids }}
+      pr: ${{ steps.plan.outputs.pr }}
+      has-fix-work: ${{ steps.plan.outputs.has-fix-work }}
+    steps:
+      # The agent directory only; the default branch for workflow_run.
+      - name: Check out the run's ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        uses: VULN_BOT_OWNER/vuln-bot/action@0000000000000000000000000000000000000000 # set to a vuln-bot commit
+        with:
+          stage: plan
+          token: ${{ github.token }}
+          mode: ${{ inputs.mode || vars.VULN_BOT_MODE || 'dry-run' }}
+          pr: ${{ inputs.pr || github.event.workflow_run.head_branch }}
+          retry: ${{ inputs.retry }}
+          agent-dir: ${{ vars.VULN_BOT_AGENT_DIR }}
+          plan: ${{ runner.temp }}/vuln-bot/plan/plan.json
+          on-default-branch: ${{ github.event_name == 'workflow_run' || github.ref_name == github.event.repository.default_branch }}
+
+      - name: Hand the plan to the fix and publish jobs
+        if: steps.plan.outputs.has-fix-work == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vuln-bot-plan
+          path: ${{ runner.temp }}/vuln-bot/plan/plan.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+      - name: Upload the run record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vuln-bot-record-ci-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vuln-bot/runs
+          if-no-files-found: ignore
+          retention-days: 30
+
   fix:
-    needs: scan-plan
-    if: needs.scan-plan.outputs.has-fix-work == 'true'
+    needs: [scan-plan, ci-plan]
+    if: ${{ !cancelled() && ((needs.scan-plan.result == 'success' && needs.scan-plan.outputs.has-fix-work == 'true') || (needs.ci-plan.result == 'success' && needs.ci-plan.outputs.has-fix-work == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -154,7 +223,9 @@ jobs:
       - name: Check out the scanned commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.scan-plan.outputs.sha }}
+          ref: ${{ needs.scan-plan.outputs.sha || needs.ci-plan.outputs.sha }}
+          # A bot PR's commits and the one they were made on (C-3).
+          fetch-depth: 5
           persist-credentials: false
 
       # REPOSITORY: the build set-up bob needs (toolchain, test prerequisites,
@@ -202,8 +273,8 @@ jobs:
           retention-days: 30
 
   publish:
-    needs: [scan-plan, fix]
-    if: ${{ !cancelled() && needs.scan-plan.outputs.has-fix-work == 'true' }}
+    needs: [scan-plan, ci-plan, fix]
+    if: ${{ !cancelled() && ((needs.scan-plan.result == 'success' && needs.scan-plan.outputs.has-fix-work == 'true') || (needs.ci-plan.result == 'success' && needs.ci-plan.outputs.has-fix-work == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -213,7 +284,7 @@ jobs:
     steps:
       - name: GitHub App token
         id: app
-        if: needs.scan-plan.outputs.mode != 'dry-run'
+        if: (needs.scan-plan.outputs.mode || needs.ci-plan.outputs.mode) != 'dry-run'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.VULN_BOT_APP_CLIENT_ID }}
@@ -226,7 +297,7 @@ jobs:
       - name: Check out the scanned commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.scan-plan.outputs.sha }}
+          ref: ${{ needs.scan-plan.outputs.sha || needs.ci-plan.outputs.sha }}
           token: ${{ steps.app.outputs.token || github.token }}
           persist-credentials: true
 
@@ -249,9 +320,11 @@ jobs:
           stage: publish
           token: ${{ steps.app.outputs.token || github.token }}
           app-slug: ${{ steps.app.outputs.app-slug }}
-          mode: ${{ needs.scan-plan.outputs.mode }}
-          ids: ${{ needs.scan-plan.outputs.ids }}
-          sha: ${{ needs.scan-plan.outputs.sha }}
+          mode: ${{ needs.scan-plan.outputs.mode || needs.ci-plan.outputs.mode }}
+          ids: ${{ needs.scan-plan.outputs.ids || needs.ci-plan.outputs.ids }}
+          sha: ${{ needs.scan-plan.outputs.sha || needs.ci-plan.outputs.sha }}
+          pr: ${{ needs.ci-plan.outputs.pr }}
+          retry: ${{ inputs.retry }}
           agent-dir: ${{ vars.VULN_BOT_AGENT_DIR }}
           plan: ${{ runner.temp }}/vuln-bot/plan/plan.json
           fix-dir: ${{ runner.temp }}/vuln-bot/fix

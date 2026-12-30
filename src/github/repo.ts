@@ -19,6 +19,7 @@
  */
 import { gzipSync } from "node:zlib";
 import { Value } from "typebox/value";
+import type { CiJob, CiRun } from "../core/ci.ts";
 import { BRANCH_PREFIX, decodeIssueMarker } from "../core/markers.ts";
 import type { BotIssue, BotPr } from "../core/planner.ts";
 import { type Attempt, AttemptsFile, canonicalId, schemaErrors } from "../core/schemas.ts";
@@ -114,10 +115,11 @@ interface RestPull {
   html_url: string;
   state: string;
   user?: { login: string } | null;
-  head: { ref: string; repo?: { full_name: string } | null };
+  head: { ref: string; sha: string; repo?: { full_name: string } | null };
   base?: { ref: string };
 }
 interface RestPullDetail extends RestPull {
+  title: string;
   merged: boolean;
   /** null while GitHub computes it. */
   mergeable: boolean | null;
@@ -134,6 +136,37 @@ export interface ScanningAlert {
   number: number;
   /** The rule ID, which is the finding's ID. */
   id: string;
+}
+
+/** A PR as the CI loop reads it. */
+export interface PullInfo {
+  number: number;
+  state: string;
+  title: string;
+  body: string;
+  author: string;
+  headRef: string;
+  headSha: string;
+  /** False for a PR from a fork. */
+  sameRepo: boolean;
+}
+
+interface RestRun {
+  id: number;
+  workflow_id: number;
+  name: string;
+  event: string;
+  status: string;
+  path: string;
+  head_branch: string | null;
+  head_repository: { full_name: string } | null;
+}
+interface RestJob {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  steps?: Array<{ name: string; conclusion: string | null; started_at: string | null }>;
 }
 
 const MAX_PAGES = 40;
@@ -305,6 +338,70 @@ export class Repo {
     }
   }
 
+  // ---- the CI of a bot PR (C-1 to C-6) ----------------------------------------------------------
+
+  async getPull(number: number): Promise<PullInfo> {
+    const p = await this.client.get<RestPullDetail>(`${this.base}/pulls/${number}`);
+    return { number: p.number, state: p.state, title: p.title, body: p.body ?? "", author: p.user?.login ?? "", headRef: p.head.ref, headSha: p.head.sha, sameRepo: this.isThis(p.head.repo?.full_name) };
+  }
+
+  private isThis(fullName: string | undefined): boolean {
+    return fullName?.toLowerCase() === `${this.owner}/${this.name}`.toLowerCase();
+  }
+
+  /** Oldest first. The author is empty when the commit belongs to no account. */
+  async pullCommits(number: number): Promise<Array<{ sha: string; author: string; parents: string[] }>> {
+    const commits = await this.client.paginate<{ sha: string; author: { login?: string } | null; parents: Array<{ sha: string }> }>(`${this.base}/pulls/${number}/commits`);
+    return commits.map((c) => ({ sha: c.sha, author: c.author?.login ?? "", parents: c.parents.map((p) => p.sha) }));
+  }
+
+  async comments(number: number): Promise<Array<{ author: string; body: string }>> {
+    const all = await this.client.paginate<{ user: { login: string } | null; body: string | null }>(`${this.base}/issues/${number}/comments`);
+    return all.map((c) => ({ author: c.user?.login ?? "", body: c.body ?? "" }));
+  }
+
+  /** The workflow runs for a commit. */
+  async runsFor(sha: string): Promise<CiRun[]> {
+    return (await this.client.get<{ workflow_runs: RestRun[] }>(`${this.base}/actions/runs?head_sha=${sha}&per_page=100`)).workflow_runs.map(toRun);
+  }
+
+  /** The newest finished runs of a workflow on a branch. */
+  async finishedRuns(workflowId: number, branch: string, count: number): Promise<CiRun[]> {
+    return (await this.client.get<{ workflow_runs: RestRun[] }>(`${this.base}/actions/workflows/${workflowId}/runs?branch=${encodeURIComponent(branch)}&status=completed&per_page=${count}`)).workflow_runs.map(toRun);
+  }
+
+  async getRun(id: number): Promise<{ path: string; headBranch: string; sameRepo: boolean }> {
+    const r = await this.client.get<RestRun>(`${this.base}/actions/runs/${id}`);
+    return { path: r.path.split("@")[0]!, headBranch: r.head_branch ?? "", sameRepo: this.isThis(r.head_repository?.full_name) };
+  }
+
+  /** The jobs of a run's latest attempt. */
+  async runJobs(id: number): Promise<CiJob[]> {
+    const out: RestJob[] = [];
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const r = await this.client.get<{ total_count: number; jobs: RestJob[] }>(`${this.base}/actions/runs/${id}/jobs?per_page=100&page=${page}`);
+      out.push(...r.jobs);
+      if (r.jobs.length === 0 || out.length >= r.total_count) break;
+    }
+    return out.map((j) => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion, steps: (j.steps ?? []).map((s) => ({ name: s.name, conclusion: s.conclusion, ...(s.started_at !== null ? { startedAt: s.started_at } : {}) })) }));
+  }
+
+  async jobLog(id: number): Promise<string> {
+    return this.client.get<string>(`${this.base}/actions/jobs/${id}/logs`, { text: true });
+  }
+
+  /** The newest artifact of a run with this name, as a zip file; undefined when there is none or it has expired. */
+  async artifact(runId: number, name: string): Promise<Uint8Array | undefined> {
+    const { artifacts } = await this.client.get<{ artifacts: Array<{ id: number; name: string; expired: boolean }> }>(`${this.base}/actions/runs/${runId}/artifacts?name=${encodeURIComponent(name)}&per_page=100`);
+    const newest = artifacts.filter((a) => a.name === name && !a.expired).sort((a, b) => b.id - a.id)[0];
+    return newest === undefined ? undefined : this.client.get<Uint8Array>(`${this.base}/actions/artifacts/${newest.id}/zip`, { bytes: true });
+  }
+
+  /** Title and body of a PR: an idempotent PATCH. */
+  async updatePull(number: number, o: { title: string; body: string }): Promise<void> {
+    await this.client.request("PATCH", `${this.base}/pulls/${number}`, { body: o });
+  }
+
   // ---- the alerts tracker (T-1) ---------------------------------------------------------------
 
   /**
@@ -428,6 +525,8 @@ export class Repo {
     return (await this.client.get<{ id: number }>(`users/${encodeURIComponent(`${slug}[bot]`)}`)).id;
   }
 }
+
+const toRun = (r: RestRun): CiRun => ({ id: r.id, workflowId: r.workflow_id, workflow: r.name, event: r.event, status: r.status });
 
 function toIssue(n: GqlIssue): RepoIssue {
   const body = n.body ?? "";

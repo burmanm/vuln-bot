@@ -29,6 +29,10 @@ inputs:
     description: "true tries the given ids again, whatever their last attempt was (plan, alerts tracker)"
     required: false
     default: ""
+  pr:
+    description: "A bot PR, by number or branch, whose failed CI goes back to the agent (plan, publish)"
+    required: false
+    default: ""
   severity:
     description: Lowest severity that gets an issue or alert (plan)
     required: false
@@ -76,6 +80,12 @@ outputs:
   ids:
     description: The fix-work IDs, comma-separated (plan)
     value: ${{ steps.run.outputs.ids }}
+  sha:
+    description: The PR's head commit (plan with pr)
+    value: ${{ steps.run.outputs.sha }}
+  pr:
+    description: The PR's number (plan with pr)
+    value: ${{ steps.run.outputs.pr }}
 
 runs:
   using: composite
@@ -126,6 +136,7 @@ runs:
         IN_MODE: ${{ inputs.mode }}
         IN_IDS: ${{ inputs.ids }}
         IN_RETRY: ${{ inputs.retry }}
+        IN_PR: ${{ inputs.pr }}
         IN_SEVERITY: ${{ inputs.severity }}
         IN_AGENT_DIR: ${{ inputs.agent-dir }}
         IN_REPORT: ${{ inputs.report }}
@@ -148,6 +159,7 @@ runs:
           --mode "$IN_MODE" \
           --ids "$IN_IDS" \
           --retry "$IN_RETRY" \
+          --pr "$IN_PR" \
           --severity "$IN_SEVERITY" \
           --agent-dir "$IN_AGENT_DIR" \
           --report "$IN_REPORT" \

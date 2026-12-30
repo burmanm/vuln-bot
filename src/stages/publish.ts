@@ -60,7 +60,7 @@ export interface IdOutcome {
   entry?: FixResultEntry;
 }
 
-interface FixArtifacts {
+export interface FixArtifacts {
   session?: Session;
   sessionError?: string;
   result?: FixResult;
@@ -68,7 +68,7 @@ interface FixArtifacts {
   patch: string;
 }
 
-function readFixDir(dir: string | undefined): FixArtifacts | undefined {
+export function readFixDir(dir: string | undefined): FixArtifacts | undefined {
   if (dir === undefined || !existsSync(join(dir, FIX_FILES.session))) return undefined;
   const out: FixArtifacts = { patch: "" };
   try {
@@ -94,7 +94,7 @@ function readFixDir(dir: string | undefined): FixArtifacts | undefined {
 const all = (ids: readonly string[], outcome: IdOutcome["outcome"], reason: string): IdOutcome[] => ids.map((id) => ({ id, outcome, reason }));
 
 /** Why the session gives no usable result, or undefined when result.json decides. */
-function sessionEnding(s: Session, fix: FixArtifacts): Pick<IdOutcome, "outcome" | "reason"> | undefined {
+export function sessionEnding(s: Session, fix: FixArtifacts): Pick<IdOutcome, "outcome" | "reason"> | undefined {
   const noResult = { outcome: "not-fixed" as const, reason: `no result${fix.resultError ? ` (${fix.resultError})` : ""}` };
   if (s.agent === false) return fix.result === undefined ? noResult : undefined;
   if (!s.started || (s.endedBy === "error" && s.errorKind === "config")) return { outcome: "none", reason: `the agent session did not start (${s.endedBy}${s.errorKind ? `/${s.errorKind}` : ""}); tried again next run` };
@@ -203,13 +203,7 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
   const issues = withAlerts ? [] : await repo.listBotIssues();
   const botPrs = withAlerts ? await repo.listBotPulls() : issues.flatMap((i) => i.botPrs);
   const alertNumbers = plan.alertNumbers ?? {};
-  const security = `${repoUrlOf(env, o.repo)}/security`;
-  const alertUrls = withAlerts
-    ? {
-        ...Object.fromEntries([...findings].flatMap(([id, f]) => (f.dependabot?.alerts ?? []).slice(0, 1).map((u) => [id, alertNumber(u)] as const)).filter(([, n]) => n !== undefined).map(([id, n]) => [id, `${security}/dependabot/${n}`])),
-        ...Object.fromEntries(Object.entries(alertNumbers).map(([id, n]) => [canonicalId(id), `${security}/code-scanning/${n}`])),
-      }
-    : undefined;
+  const alertUrls = withAlerts ? alertUrlsOf(`${repoUrlOf(env, o.repo)}/security`, findings, alertNumbers) : undefined;
   const issueOf = verifiedIssues(issues, plan.issueNumbers);
   const issueNumbers = Object.fromEntries([...issueOf].map(([id, i]) => [id, i.number]));
   const dropped = Object.keys(plan.issueNumbers).filter((id) => !issueOf.has(id));
@@ -261,65 +255,7 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
     }
   }
 
-  // Record the attempts: in one commit with alerts, else on each issue, re-read just before writing it.
-  const recorded: string[] = [];
-  if (withAlerts) {
-    const update: Record<string, Attempt> = {};
-    for (const x of outcomes) {
-      const f = findings.get(x.id);
-      if (x.outcome === "none" || f === undefined) continue;
-      const opened = x.outcome === "pr-opened";
-      update[x.id] = {
-        outcome: x.outcome,
-        fixText: fixTextKey(f.fix.text),
-        ...(opened && pr !== undefined ? { pr } : {}),
-        run,
-        at: new Date(now()).toISOString(),
-        ...(opened ? {} : { note: (x.outcome === "not-fixed" && x.entry !== undefined ? x.entry.note : x.reason).slice(0, MAX_NOTE) }),
-      };
-    }
-    let failed: string | undefined;
-    if (Object.keys(update).length > 0) {
-      try {
-        await repo.recordAttempts(update);
-        recorded.push(...Object.keys(update));
-      } catch (e) {
-        failed = errorText(e);
-        failures.push(`recording the attempts in ${ATTEMPTS_PATH} on ${STATE_BRANCH}: ${failed}`);
-      }
-    }
-    for (const x of outcomes) {
-      const known = Object.hasOwn(update, x.id);
-      const at = known && x.outcome === "pr-opened" && pr !== undefined ? ` (PR #${pr})` : "";
-      rows.push(row(x, findings.get(x.id), alertNumbers[x.id], !known ? "nothing recorded" : failed !== undefined ? `failed to record: ${failed}` : `recorded ${x.outcome}${at}`));
-    }
-  }
-  for (const x of withAlerts ? [] : outcomes) {
-    const issue = issueOf.get(x.id);
-    const f = findings.get(x.id);
-    if (x.outcome === "none" || issue === undefined || f === undefined) {
-      rows.push(row(x, f, issue?.number, x.outcome === "none" ? "nothing recorded" : "no issue to record on"));
-      continue;
-    }
-    const outcome: AttemptOutcome = x.outcome;
-    const attemptPr = outcome === "pr-opened" ? pr : undefined;
-    try {
-      const current = await repo.getIssue(issue.number);
-      const known = decodeIssueMarker(current.body);
-      if (known !== undefined && canonicalId(known.id) !== x.id) throw new Error(`issue #${issue.number} now belongs to ${known.id}`);
-      const marker: IssueMarker = { v: 1, id: x.id, lastAttempt: { outcome, fixText: fixTextKey(f.fix.text), ...(attemptPr !== undefined ? { pr: attemptPr } : {}), run, at: new Date(now()).toISOString() } };
-      const status: IssueStatus = outcome === "pr-opened" && attemptPr !== undefined ? { kind: "pr-open", pr: attemptPr } : { kind: "attempt", outcome, ...(attemptPr !== undefined ? { pr: attemptPr } : {}), retrying: false };
-      await repo.updateIssue(issue.number, { body: updatedIssueBody(current.body, f, marker, status) });
-      // The agent's note explains its own not-fixed; any other outcome is explained by vuln-bot's reason.
-      const note = outcome === "not-fixed" && x.entry !== undefined ? x.entry.note : x.reason;
-      await repo.comment(issue.number, outcome === "pr-opened" && attemptPr !== undefined ? stateComment({ kind: "pr-opened", pr: attemptPr }, o.runUrl, isImageId(x.id)) : stateComment({ kind: "attempt", outcome, note }, o.runUrl, isImageId(x.id)));
-      recorded.push(x.id);
-      rows.push(row(x, f, issue.number, `recorded ${outcome}${attemptPr !== undefined ? ` (PR #${attemptPr})` : ""}`));
-    } catch (e) {
-      failures.push(`recording ${x.id}: ${errorText(e)}`);
-      rows.push(row(x, f, issue.number, `failed to record: ${errorText(e)}`));
-    }
-  }
+  const recorded = await recordOutcomes({ repo, plan, outcomes, findings, issueOf, ...(pr !== undefined ? { pr } : {}), run, at: () => new Date(now()).toISOString(), ...(o.runUrl !== undefined ? { runUrl: o.runUrl } : {}), rows, failures });
 
   // R-2: the retry label goes only from issues the plan saw it on, once an attempt is recorded.
   for (const id of plan.retryLabelSeen.map(canonicalId).filter((id) => recorded.includes(id))) {
@@ -336,18 +272,104 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
   return finish(failures.length > 0 ? 1 : 0, [pr !== undefined ? `PR #${pr}.` : "", ...failures.map((f) => `Failed: ${f}`)].filter((s) => s !== "").join("\n") || undefined);
 }
 
-function row(x: IdOutcome, f: Finding | undefined, issue: number | undefined, action: string): SummaryRow {
+/** Record the attempts: in one commit with alerts, else on each issue, re-read just before writing it. Returns the IDs recorded. */
+export async function recordOutcomes(a: {
+  repo: Repo;
+  plan: Plan;
+  outcomes: readonly IdOutcome[];
+  findings: ReadonlyMap<string, Finding>;
+  issueOf: ReadonlyMap<string, RepoIssue>;
+  pr?: number;
+  run: string;
+  at: () => string;
+  runUrl?: string;
+  rows: SummaryRow[];
+  failures: string[];
+}): Promise<string[]> {
+  const { repo, plan, outcomes, findings, issueOf, pr, run, at, runUrl, rows, failures } = a;
+  const withAlerts = plan.tracker === "alerts";
+  const alertNumbers = plan.alertNumbers ?? {};
+  const recorded: string[] = [];
+  if (withAlerts) {
+    const update: Record<string, Attempt> = {};
+    for (const x of outcomes) {
+      const f = findings.get(x.id);
+      if (x.outcome === "none" || f === undefined) continue;
+      const opened = x.outcome === "pr-opened";
+      update[x.id] = {
+        outcome: x.outcome,
+        fixText: fixTextKey(f.fix.text),
+        ...(opened && pr !== undefined ? { pr } : {}),
+        run,
+        at: at(),
+        ...(opened ? {} : { note: (x.outcome === "not-fixed" && x.entry !== undefined ? x.entry.note : x.reason).slice(0, MAX_NOTE) }),
+      };
+    }
+    let failed: string | undefined;
+    if (Object.keys(update).length > 0) {
+      try {
+        await repo.recordAttempts(update);
+        recorded.push(...Object.keys(update));
+      } catch (e) {
+        failed = errorText(e);
+        failures.push(`recording the attempts in ${ATTEMPTS_PATH} on ${STATE_BRANCH}: ${failed}`);
+      }
+    }
+    for (const x of outcomes) {
+      const known = Object.hasOwn(update, x.id);
+      const where = known && x.outcome === "pr-opened" && pr !== undefined ? ` (PR #${pr})` : "";
+      rows.push(row(x, findings.get(x.id), alertNumbers[x.id], !known ? "nothing recorded" : failed !== undefined ? `failed to record: ${failed}` : `recorded ${x.outcome}${where}`));
+    }
+  }
+  for (const x of withAlerts ? [] : outcomes) {
+    const issue = issueOf.get(x.id);
+    const f = findings.get(x.id);
+    if (x.outcome === "none" || issue === undefined || f === undefined) {
+      rows.push(row(x, f, issue?.number, x.outcome === "none" ? "nothing recorded" : "no issue to record on"));
+      continue;
+    }
+    const outcome: AttemptOutcome = x.outcome;
+    const attemptPr = outcome === "pr-opened" ? pr : undefined;
+    try {
+      const current = await repo.getIssue(issue.number);
+      const known = decodeIssueMarker(current.body);
+      if (known !== undefined && canonicalId(known.id) !== x.id) throw new Error(`issue #${issue.number} now belongs to ${known.id}`);
+      const marker: IssueMarker = { v: 1, id: x.id, lastAttempt: { outcome, fixText: fixTextKey(f.fix.text), ...(attemptPr !== undefined ? { pr: attemptPr } : {}), run, at: at() } };
+      const status: IssueStatus = outcome === "pr-opened" && attemptPr !== undefined ? { kind: "pr-open", pr: attemptPr } : { kind: "attempt", outcome, ...(attemptPr !== undefined ? { pr: attemptPr } : {}), retrying: false };
+      await repo.updateIssue(issue.number, { body: updatedIssueBody(current.body, f, marker, status) });
+      // The agent's note explains its own not-fixed; any other outcome is explained by vuln-bot's reason.
+      const note = outcome === "not-fixed" && x.entry !== undefined ? x.entry.note : x.reason;
+      await repo.comment(issue.number, outcome === "pr-opened" && attemptPr !== undefined ? stateComment({ kind: "pr-opened", pr: attemptPr }, runUrl, isImageId(x.id)) : stateComment({ kind: "attempt", outcome, note }, runUrl, isImageId(x.id)));
+      recorded.push(x.id);
+      rows.push(row(x, f, issue.number, `recorded ${outcome}${attemptPr !== undefined ? ` (PR #${attemptPr})` : ""}`));
+    } catch (e) {
+      failures.push(`recording ${x.id}: ${errorText(e)}`);
+      rows.push(row(x, f, issue.number, `failed to record: ${errorText(e)}`));
+    }
+  }
+  return recorded;
+}
+
+export function row(x: IdOutcome, f: Finding | undefined, issue: number | undefined, action: string): SummaryRow {
   return { id: x.id, severity: f?.severity ?? "", ...(issue !== undefined ? { issue } : {}), action, outcome: x.outcome, reason: x.reason };
 }
 
 /** Bot issues for plan.json's issue numbers, kept only when the issue's marker (or title) names that ID. */
-function verifiedIssues(issues: readonly RepoIssue[], numbers: Readonly<Record<string, number>>): Map<string, RepoIssue> {
+export function verifiedIssues(issues: readonly RepoIssue[], numbers: Readonly<Record<string, number>>): Map<string, RepoIssue> {
   const out = new Map<string, RepoIssue>();
   for (const [id, number] of Object.entries(numbers)) {
     const issue = issues.find((i) => i.number === number);
     if (issue !== undefined && issueId(issue) === canonicalId(id)) out.set(canonicalId(id), issue);
   }
   return out;
+}
+
+/** The alert's page per ID, for the PR body: vuln-bot's own alert, else Dependabot's. */
+export function alertUrlsOf(security: string, findings: ReadonlyMap<string, Finding>, alertNumbers: Readonly<Record<string, number>>): Record<string, string> {
+  return {
+    ...Object.fromEntries([...findings].flatMap(([id, f]) => (f.dependabot?.alerts ?? []).slice(0, 1).map((u) => [id, alertNumber(u)] as const)).filter(([, n]) => n !== undefined).map(([id, n]) => [id, `${security}/dependabot/${n}`])),
+    ...Object.fromEntries(Object.entries(alertNumbers).map(([id, n]) => [canonicalId(id), `${security}/code-scanning/${n}`])),
+  };
 }
 
 /** An open bot PR whose marker names exactly the fixed IDs. */
@@ -359,7 +381,25 @@ function adoptable(prs: readonly LinkedPr[], fixedIds: readonly string[]): numbe
   })?.number;
 }
 
-class PushRejected extends Error {}
+export class PushRejected extends Error {}
+
+/** Commit the patch on the checkout as `<app slug>[bot]`. */
+export async function commitAsApp(repo: Repo, env: NodeJS.ProcessEnv, checkout: string, patch: string, message: string): Promise<void> {
+  const slug = env.VULN_BOT_APP_SLUG?.trim();
+  if (!slug) throw new Error("VULN_BOT_APP_SLUG is not set: the action's app-slug input names the App the commit is made as");
+  const userId = await repo.getBotUserId(slug);
+  const login = `${slug}[bot]`;
+  const email = `${userId}+${login}@users.noreply.github.com`;
+  applyPatch(patch, checkout);
+  const identity = { ...process.env, GIT_AUTHOR_NAME: login, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: login, GIT_COMMITTER_EMAIL: email };
+  git(checkout, ["-c", "commit.gpgsign=false", "commit", "--no-verify", "-q", "-m", message], { env: identity });
+}
+
+/** Push HEAD to a branch of `origin`. Throws PushRejected. */
+export function pushHead(checkout: string, branch: string, force: boolean): void {
+  const push = git(checkout, ["push", ...(force ? ["--force"] : []), "origin", `HEAD:refs/heads/${branch}`], { allowFail: true });
+  if (push.status !== 0) throw new PushRejected(push.stderr.trim().split("\n").slice(-3).join("; ") || `exit ${push.status}`);
+}
 
 async function openPr(a: {
   repo: Repo;
@@ -372,21 +412,12 @@ async function openPr(a: {
   body: string;
 }): Promise<number> {
   const { repo, o, env, branch, fixedIds, settings } = a;
-  const slug = env.VULN_BOT_APP_SLUG?.trim();
-  if (!slug) throw new Error("VULN_BOT_APP_SLUG is not set: the action's app-slug input names the App the commit is made as");
-  const userId = await repo.getBotUserId(slug);
-  const login = `${slug}[bot]`;
-  const email = `${userId}+${login}@users.noreply.github.com`;
   const subject = prSubject(settings.commitPrefix, fixedIds);
-
-  applyPatch(a.patch, o.checkout);
-  const identity = { ...process.env, GIT_AUTHOR_NAME: login, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: login, GIT_COMMITTER_EMAIL: email };
-  git(o.checkout, ["-c", "commit.gpgsign=false", "commit", "--no-verify", "-q", "-m", subject], { env: identity });
+  await commitAsApp(repo, env, o.checkout, a.patch, subject);
 
   // A re-run of the same run may find its own branch left without a PR: only then is the push forced.
   const exists = await repo.branchExists(branch);
-  const push = git(o.checkout, ["push", ...(exists ? ["--force"] : []), "origin", `HEAD:refs/heads/${branch}`], { allowFail: true });
-  if (push.status !== 0) throw new PushRejected(push.stderr.trim().split("\n").slice(-3).join("; ") || `exit ${push.status}`);
+  pushHead(o.checkout, branch, exists);
 
   const base = await repo.getDefaultBranch();
   return (await repo.createPr({ head: branch, base, title: subject, body: a.body })).number;

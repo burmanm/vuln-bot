@@ -55,7 +55,7 @@ test("src/core/ imports nothing from pi, GitHub or Node's process APIs", () => {
 });
 
 test("the planner and the publish stage import nothing from src/sources/ or src/ecosystems/", () => {
-  for (const f of ["src/core/planner.ts", "src/stages/publish.ts"]) {
+  for (const f of ["src/core/planner.ts", "src/stages/publish.ts", "src/stages/correct.ts"]) {
     const file = join(ROOT, f);
     if (!existsSync(file)) continue; // publish.ts arrives in phase 4.
     for (const dep of closure(file)) {

@@ -103,6 +103,7 @@ the defaults key by key, and its agents over the default agents by name:
 | `vulnBot.tracker` | `issues`; `alerts` uses the Security tab, see [Code scanning alerts](#code-scanning-alerts-instead-of-issues-optional) |
 | `vulnBot.dependabot` | `false`: read the open Dependabot alerts too, see [Dependabot alerts](#dependabot-alerts-optional) |
 | `vulnBot.checks` | none: commands that must pass before a change becomes a PR, see [Checks](#checks) |
+| `vulnBot.ci` | none: CI jobs whose failure on a bot PR goes back to bob, see [CI failures](#ci-failures-optional) |
 | `vulnBot.limits.sessionMinutes` | 45, checks of the agent's work included |
 | `vulnBot.limits.idleMinutes` | 20 |
 
@@ -232,6 +233,42 @@ What differs from issues:
 - **A check that PRs link an issue** fails for bot PRs. Exclude `vuln-bot/**`
   from it.
 - **Existing vuln-bot issues** are not touched. Close them by hand.
+
+### CI failures (optional)
+
+When CI fails on a bot PR, vuln-bot can give the failed jobs' logs to bob, and
+push the correction to the same PR.
+
+1. **List the jobs** under `vulnBot.ci` in the agent directory's
+   `settings.json`, by workflow name. `*` matches anything:
+
+   ```json
+   { "vulnBot": { "ci": {
+     "CI": ["Build UI image *", "Unit tests"],
+     "UI tests": ["jest"]
+   } } }
+   ```
+
+2. **Turn on the trigger:** in the workflow, uncomment `workflow_run` and list
+   the same workflow names.
+3. **Try it.** Run the workflow by hand from the default branch, with a bot
+   PR's number in `pr` and the mode `dry-run`. The summary shows what it would
+   push and the comment it would leave.
+
+- **List steady jobs only,** such as builds and unit tests. Leave out:
+  - the Mend scan: it also fails for IDs that have no fix yet;
+  - end-to-end tests that sometimes fail by themselves.
+- vuln-bot waits until all listed jobs are done. It ignores a failure that the
+  default branch has too, and one in a set-up or login step.
+- **One round per PR.** bob corrects an update, or undoes it so that the others
+  can be merged. A comment on the PR says which. If CI fails again, a person
+  has to look. For another round, run the workflow by hand with `pr` and
+  `retry`.
+- **A PR that a person has pushed to is left alone.**
+- It works for 7 days after the PR was opened, as long as the run's artifacts
+  are kept.
+- [Without a GitHub App](#without-a-github-app), the correction does not start
+  CI by itself.
 
 ### Images (optional)
 

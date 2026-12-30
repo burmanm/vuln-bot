@@ -7,6 +7,10 @@
  * on each part of the change, and on the agent's work inside its session, so
  * that it can still correct it (W-1, W-2).
  *
+ * With `plan.ci` the run corrects a bot PR whose CI failed (C-3): the
+ * checkout is the PR's head, plain code has nothing to do, and the checks
+ * cover the whole PR, against the commit it was made on.
+ *
  * 1. `plan.json` must read, and the checkout's HEAD must be the scanned
  *    commit; for Mend findings, the repository must have a build the prompt
  *    knows; the agent configuration must be valid. Otherwise a `config` error is written as `session.json` and
@@ -25,7 +29,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Value } from "typebox/value";
 import { DEFAULT_LIMITS, type FixSessionResult, runFixSession } from "../agent/acp/fix-step.ts";
-import { buildFixPrompt, checkFailurePrompt } from "../agent/prompt.ts";
+import { buildCiPrompt, buildFixPrompt, checkFailurePrompt } from "../agent/prompt.ts";
 import { extractResult } from "../agent/result.ts";
 import { type AgentConfig, type Options, readAgentConfig } from "../config.ts";
 import { type Finding, type FixResultEntry, Plan, schemaErrors, type Session } from "../core/schemas.ts";
@@ -162,9 +166,11 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
   if (!("session" in prepared)) {
     record.ids = prepared.plan.fix.ids;
     try {
-      checker = new Checker({ checkout: o.checkout, sha: prepared.plan.scanSha, checks: prepared.agent.settings.checks, env, ...(o.deadline !== undefined ? { timeLeft: () => o.deadline! - now() } : {}) });
-      plain = await plainEdits(o.checkout, prepared.plan, checker, ctx.signal);
-      before = checker.snapshot();
+      const { ci } = prepared.plan;
+      checker = new Checker({ checkout: o.checkout, sha: ci?.baseSha ?? prepared.plan.scanSha, checks: prepared.agent.settings.checks, env, ...(o.deadline !== undefined ? { timeLeft: () => o.deadline! - now() } : {}) });
+      if (ci !== undefined) plain.left = prepared.plan.fix.findings;
+      else plain = await plainEdits(o.checkout, prepared.plan, checker, ctx.signal);
+      before = ci?.baseSha ?? checker.snapshot();
       if (plain.entries.length > 0) plainPatch = makePatch(o.checkout, prepared.plan.scanSha).patch;
     } catch (e) {
       prepared = configError(`plain code cannot make its updates: ${errorText(e)}`);
@@ -183,7 +189,9 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
     const checks = agent.settings.checks;
     const ecosystems = detectEcosystems(o.checkout);
     record.ecosystems = ecosystems.map((e) => e.name);
-    const prompt = buildFixPrompt(plain.left, ecosystems.map((e) => e.paragraph).join("\n\n"), o.repo ?? "this repository", plain.files, checks);
+    const paragraph = ecosystems.map((e) => e.paragraph).join("\n\n");
+    const repoName = o.repo ?? "this repository";
+    const prompt = plan.ci !== undefined ? buildCiPrompt(plain.left, plan.ci, paragraph, repoName, checks) : buildFixPrompt(plain.left, paragraph, repoName, plain.files, checks);
     record.prompt = prompt;
     const sessionMs = Math.min(agent.settings.limits.sessionMinutes * 60_000, o.deadline !== undefined ? o.deadline - now() : Number.POSITIVE_INFINITY);
     record.limits = { sessionMs, idleMs: agent.settings.limits.idleMinutes * 60_000 };
@@ -319,6 +327,7 @@ function prepare(o: Options): { plan: Plan; agent: AgentConfig } | { session: Se
     return configError(`cannot read the checkout's HEAD: ${errorText(e)}`);
   }
   if (head !== plan.scanSha) return configError(`the checkout is at ${head}, not the scanned commit ${plan.scanSha}`);
+  if (plan.ci !== undefined && git(o.checkout, ["cat-file", "-e", `${plan.ci.baseSha}^{commit}`], { allowFail: true }).status !== 0) return configError(`the checkout does not have ${plan.ci.baseSha}, the commit the PR was made on: it needs a larger fetch-depth`);
   if (plan.fix.findings.some((f) => f.image === undefined) && detectEcosystems(o.checkout).length === 0) return configError(`the repository has no build vuln-bot knows (${ECOSYSTEM_NAMES.join(", ")})`);
   let agent: AgentConfig;
   try {

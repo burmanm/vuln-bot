@@ -174,3 +174,18 @@ test("vulnBot.checks (W-1)", () => {
     assert.throws(() => read(bad), UsageError, JSON.stringify(bad));
   }
 });
+
+test("vulnBot.ci and --pr (C-1, C-3)", () => {
+  const read = (ci: unknown) => {
+    const dir = mkdtempSync(join(tmpdir(), "vuln-bot-settings-"));
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ vulnBot: { ci } }));
+    return readAgentConfig(dir).settings.ci;
+  };
+  assert.deepEqual(read({ CI: ["Build *", "Unit tests"] }), { CI: ["Build *", "Unit tests"] });
+  for (const bad of [[], "CI", { CI: "Build" }, { CI: [] }, { CI: [""] }, { "": ["x"] }, { CI: ["a\nb"] }]) assert.throws(() => read(bad), UsageError, JSON.stringify(bad));
+
+  assert.equal(parseOptions(["--pr", "12"], {}).pr, 12);
+  assert.equal(parseOptions(["--pr", "vuln-bot/0a-1", "--retry", "true"], {}).pr, "vuln-bot/0a-1");
+  assert.equal(parseOptions(["--pr", ""], {}).pr, undefined);
+  for (const bad of ["0", "x", "vuln-bot/", "vuln-bot/a b", "vuln-bot/a/../b", "main"]) assert.throws(() => parseOptions(["--pr", bad], {}), UsageError, bad);
+});

@@ -1,5 +1,6 @@
 // Copied from review-bot src/platform/github-client.ts at commit 7fcb9d0. Changes: clientFromEnv
-// reads VULN_BOT_TOKEN; the User-Agent and error texts say vuln-bot (design item 15).
+// reads VULN_BOT_TOKEN; the User-Agent and error texts say vuln-bot (design item 15); `bytes` for
+// artifacts.
 /**
  * Minimal GitHub REST and GraphQL client over an
  * injectable `fetch`, so tests run against a fake without network.
@@ -104,6 +105,8 @@ export interface RequestOptions<T> {
   accept?: string;
   /** Return the body as text instead of parsing JSON. */
   text?: boolean;
+  /** Return the body as a Uint8Array. GitHub redirects downloads to another origin, where fetch does not send the token. */
+  bytes?: boolean;
   /**
    * Safe to repeat (GET, PATCH to a fixed state, GraphQL queries). Default:
    * true for GET and PATCH, false otherwise.
@@ -204,6 +207,7 @@ export class GitHubClient {
       }
 
       if (res.ok) {
+        if (o.bytes) return { status: res.status, headers: res.headers, data: new Uint8Array(await res.arrayBuffer()) as T };
         const text = await res.text();
         const data = (o.text ? text : text === "" ? undefined : JSON.parse(text)) as T;
         return { status: res.status, headers: res.headers, data };

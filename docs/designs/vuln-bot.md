@@ -5,7 +5,8 @@
     with image findings (I-1 to I-14), and on 2026-12-29 with Dependabot
     alerts and two settings (S-1 to S-4), and on 2026-12-30 with code scanning
     alerts as a tracker (T-1 to T-8) and Dependabot's PRs as the first pass
-    (V-1 to V-5), and checks of the agent's work (W-1 to W-5).
+    (V-1 to V-5), checks of the agent's work (W-1 to W-5), and
+    failed CI that goes back to the agent (C-1 to C-6).
 *   **Date:** 2026-11-27
 
 --------------------------------------------------------------------------------
@@ -267,7 +268,7 @@ For the image amendment:
 | U-19 | The retry label is `vuln-bot/retry-update`. Amended by R-2. | brief |
 | U-20 | pi is the controller from the first version. | brief |
 | U-21 | Testing happens in the target repository through `workflow_dispatch`. | brief |
-| D-1 | Three jobs: scan-plan, fix, publish. | drafting |
+| D-1 | Three jobs: scan-plan, fix, publish. For a bot PR whose CI failed, ci-plan takes the place of scan-plan (C-3). | drafting |
 | D-2 | The Mend scan is plain workflow steps. The plan, fix and publish stages are pi commands. | drafting |
 | D-3 | The workflow file is copied into each repository and calls a vuln-bot action pinned by SHA. | drafting |
 | D-4 | One bob session per run. | drafting |
@@ -313,6 +314,12 @@ For the image amendment:
 | W-3 | Plain code runs `go mod tidy` in each Go module the agent changed. Where a Dependabot alert gives the vulnerable versions, it also checks that none is left. | user, 2026-12-30 |
 | W-4 | A check that also fails on the scanned commit is not used in that run, because the change is not to blame. The record says so. | check amendment |
 | W-5 | When a check fails on Dependabot's changes, they are undone, and the agent gets their IDs with the output. When one fails on the image tags that plain code set, those are dropped and `not-fixed`. | check amendment |
+| C-1 | When CI fails on a bot PR, the failed jobs' logs go back to the agent. `vulnBot.ci` lists the jobs that count, by workflow. All others are left out, above all the Mend jobs (an ID without a fix would send the agent to work for nothing) and flaky end-to-end tests. | user, 2026-12-30 |
+| C-2 | A failure is not the change's when the same job fails in the last finished run on the default branch, or when it failed in a set-up or login step. | CI amendment |
+| C-3 | The run uses the same fix and publish jobs, on the PR's head. The agent corrects an update or undoes it. The checks (W-1) then cover the whole PR. The correction is a second commit, never forced. | CI amendment |
+| C-4 | One round per PR. A person's commit on the branch stops it, before the run and just before the push. A comment on the PR says what happened, also when nothing was pushed. A manual run with `retry` allows another round. | CI amendment |
+| C-5 | An ID whose update was undone leaves the PR's title, body and marker, and is recorded as `not-fixed`. | CI amendment |
+| C-6 | The findings come from the plan of the run that opened the PR, not from a new scan. That run must be one of this workflow on the default branch, because people can edit the PR's marker. | CI amendment |
 
 ## Risks & Mitigations
 
@@ -336,6 +343,8 @@ For the image amendment:
 | Dependabot's PR pulls in a new release that is itself malicious. | Bot PRs run CI with repository secrets before a person reviews them. | The same holds for a version bob picks, and for any PR by a person. vuln-bot runs nothing from the change itself. | Accepted, as the first risk in this table. |
 | The scan-plan job's token may not be allowed to read Dependabot's errors, which only GraphQL has. | The agent does not learn why Dependabot failed. | The run goes on without them, and the record says so (V-4). | Verified on a dry run, 2026-12-30. |
 | One update in the agent's change breaks a check and the agent cannot find which. | All of its updates are dropped, also the good ones. | The second round tells it to undo the update that breaks the check and to report that ID. | Accepted. One session per library group (Alternative O) would remove it. |
+| A watched CI job fails now and then without a cause in the change. | The PR's one round is used for nothing, or a good update is undone. | Only steady jobs are watched (C-1). Failures that the default branch has too, and those in set-up steps, are left out (C-2). The agent may answer that no update is to blame. | Accepted. |
+| `workflow_run` runs with the repository's secrets, and its fix job checks out a PR's branch. | Code from a fork would run next to `BOB_API_KEY`. | Only PRs from this repository's `vuln-bot/` branches, opened by a bot, with commits by bots alone, are used. The job condition and the stage both check it. | Accepted. |
 | A check fails now and then without a cause in the change. | The agent works on a failure that is not its own, or good updates are dropped. | Checks are builds, not test suites (docs/installing.md). A retry run tries the IDs again. | Accepted. |
 | The branch `vuln-bot-state` is deleted, or an attempt could not be written to it. | Blocked IDs are tried again once. | A failed write fails the publish job. Open PRs are found without the branch (T-7). | Accepted. |
 
@@ -1204,6 +1213,46 @@ told to fix the cause or to undo that update and report its ID.
 **What this is not.** The checks are for quality, not security: the agent
 controls the machine they run on. The publish job still treats everything from
 the fix job as untrusted, and CI on the PR has the last word.
+
+### CI failures go back to the agent (amendment, C-1 to C-6)
+
+**Why.** The checks (W-1) are builds. The full test suites run only in the PR's
+CI, after the agent's session is over. Until now a person had to read a
+failure there, and correct the PR or drop an update by hand.
+
+**What starts it.** The workflow also runs on `workflow_run`, each time a
+watched workflow finishes on a `vuln-bot/` branch. The job `ci-plan` then looks
+at the PR (`src/stages/plan-ci.ts`):
+
+1.  Is it vuln-bot's, open, and untouched (C-4)?
+2.  Are all watched jobs done? If not, it stops: the next workflow that
+    finishes starts it again. Jobs that are not watched may still be running.
+3.  Did a watched job fail, and is the change to blame (C-2)?
+4.  It writes `plan.json` with the findings of the run that opened the PR
+    (C-6), and with the failed step's log per job, up to the last error that
+    GitHub marks. Long logs are shortened to the first error lines and the end.
+
+`ci-plan` can only read. It takes the place of `scan-plan` in the run: there is
+no scan, and no issue or alert changes.
+
+**The fix job** checks out the PR's head. Plain code has nothing to do. The
+agent gets the logs as data, the tasks, and what was reported when the PR was
+opened. For each failure it corrects the change, or undoes that update and
+reports `not-fixed`. If no update is to blame, it changes nothing and says so.
+
+**The publish job** (`src/stages/correct.ts`) takes the PR's number, IDs and
+commit from `ci-plan`'s outputs, not from a file, and reads the PR again. The
+checks on the result and the patch are the same as for a new PR.
+
+| What the fix job left | What happens |
+| --- | --- |
+| A correction, every update kept | It is pushed; the PR's text stays |
+| A correction, some updates undone | It is pushed; title, body and marker lose those IDs (C-5) |
+| No patch, a refused patch, or a failed session | Nothing is pushed |
+| Every update undone | Nothing is pushed: the comment says the PR can be closed |
+
+In each case one comment on the PR says so, and its marker line stops another
+round. When someone has pushed in the meantime, nothing is written.
 
 ### Image findings (amendment, I-1 to I-14)
 

@@ -61,16 +61,20 @@ test("triggers: a nightly schedule and a manual dispatch with mode and ids", () 
   assert.equal(inputs.ids?.required, false);
   assert.equal(inputs.retry?.type, "boolean");
   assert.equal(inputs.retry?.default, false);
+  assert.equal(inputs.pr?.type, "string");
 });
 
 test("workflow level: no permissions, one concurrency group that does not cancel", () => {
   assert.deepEqual(wf.permissions, {});
-  assert.deepEqual(wf.concurrency, { group: "vuln-bot", "cancel-in-progress": false });
+  assert.equal(wf.concurrency["cancel-in-progress"], false);
+  // A PR's CI has its own group: in the nightly run's, it would replace a pending one.
+  assert.equal(wf.concurrency.group, "vuln-bot${{ github.event_name == 'workflow_run' && format('-{0}', github.event.workflow_run.head_branch) || inputs.pr && format('-pr-{0}', inputs.pr) || '' }}");
 });
 
 test("each job's permissions exactly, and no job requests workflows (G-5, R-1)", () => {
-  assert.deepEqual(Object.keys(wf.jobs), ["scan-plan", "fix", "publish"]);
+  assert.deepEqual(Object.keys(wf.jobs), ["scan-plan", "ci-plan", "fix", "publish"]);
   assert.deepEqual(job("scan-plan").permissions, { contents: "read", issues: "write", "pull-requests": "read" });
+  assert.deepEqual(job("ci-plan").permissions, { contents: "read", actions: "read", "pull-requests": "read" });
   assert.deepEqual(job("fix").permissions, { contents: "read" });
   assert.deepEqual(job("publish").permissions, { contents: "read", issues: "read", "pull-requests": "read" });
   for (const [name, j] of Object.entries(wf.jobs)) {
@@ -81,10 +85,10 @@ test("each job's permissions exactly, and no job requests workflows (G-5, R-1)",
 });
 
 test("the App token: only in publish, with contents, pull-requests and issues write, skipped in dry-run", () => {
-  for (const name of ["scan-plan", "fix"]) assert.deepEqual(stepUsing(job(name), "actions/create-github-app-token@"), [], name);
+  for (const name of ["scan-plan", "ci-plan", "fix"]) assert.deepEqual(stepUsing(job(name), "actions/create-github-app-token@"), [], name);
   const [app] = stepUsing(job("publish"), "actions/create-github-app-token@");
   assert.ok(app);
-  assert.equal(app.if, "needs.scan-plan.outputs.mode != 'dry-run'");
+  assert.equal(app.if, "(needs.scan-plan.outputs.mode || needs.ci-plan.outputs.mode) != 'dry-run'");
   // app-id is deprecated in create-github-app-token; the App is named by its client ID.
   assert.equal(app.with?.["client-id"], "${{ vars.VULN_BOT_APP_CLIENT_ID }}");
   assert.equal(app.with?.["app-id"], undefined);
@@ -113,13 +117,26 @@ test("every uses: is pinned by a 40-character SHA, in the workflow and the actio
 });
 
 test("the jobs run when the design says", () => {
-  assert.equal(job("scan-plan").if, "github.event_name != 'schedule' || vars.VULN_BOT_MODE != ''");
-  assert.deepEqual(job("fix").needs, "scan-plan");
-  assert.equal(job("fix").if, "needs.scan-plan.outputs.has-fix-work == 'true'");
-  assert.deepEqual(job("publish").needs, ["scan-plan", "fix"]);
-  assert.equal(job("publish").if, "${{ !cancelled() && needs.scan-plan.outputs.has-fix-work == 'true' }}");
+  assert.equal(job("scan-plan").if, "(github.event_name == 'schedule' && vars.VULN_BOT_MODE != '') || (github.event_name == 'workflow_dispatch' && inputs.pr == '')");
+  // R-3: after a plan job that failed, neither of the others runs.
+  const work = "${{ !cancelled() && ((needs.scan-plan.result == 'success' && needs.scan-plan.outputs.has-fix-work == 'true') || (needs.ci-plan.result == 'success' && needs.ci-plan.outputs.has-fix-work == 'true')) }}";
+  assert.deepEqual(job("fix").needs, ["scan-plan", "ci-plan"]);
+  assert.equal(job("fix").if, work);
+  assert.deepEqual(job("publish").needs, ["scan-plan", "ci-plan", "fix"]);
+  assert.equal(job("publish").if, work);
   assert.equal(job("scan-plan")["timeout-minutes"], 60);
   assert.equal(job("publish")["timeout-minutes"], 15);
+});
+
+test("ci-plan runs for this repository's bot PRs only, holds no secret, and gives the PR's head to the other jobs (C-3)", () => {
+  const j = job("ci-plan");
+  for (const part of ["github.event.workflow_run.head_repository.full_name == github.repository", "startsWith(github.event.workflow_run.head_branch, 'vuln-bot/')", "github.event.workflow_run.event == 'pull_request'", "|| inputs.pr != ''"]) assert.ok(j.if!.includes(part), part);
+  assert.doesNotMatch(stringify(j), /secrets\./);
+  assert.equal(vulnBotStep("ci-plan").with?.pr, "${{ inputs.pr || github.event.workflow_run.head_branch }}");
+  for (const s of stepUsing(j, "actions/checkout@")) assert.deepEqual(s.with, { "persist-credentials": false });
+  // The PR's commits (at most 4) and the scanned one.
+  assert.equal(stepUsing(job("fix"), "actions/checkout@")[0]?.with?.["fetch-depth"], 5);
+  assert.equal(vulnBotStep("publish").with?.pr, "${{ needs.ci-plan.outputs.pr }}");
 });
 
 test("the plan step gets every input; outputs come from the plan step and the SHA step", () => {
@@ -148,18 +165,18 @@ test("the plan step gets every input; outputs come from the plan step and the SH
   assert.doesNotMatch(stringify(job("scan-plan")), /--update/);
 });
 
-test("publish takes mode, ids and sha from scan-plan's outputs, and the fix artifact may be missing", () => {
+test("publish takes mode, ids and sha from the plan job's outputs, and the fix artifact may be missing", () => {
   const p = vulnBotStep("publish");
-  assert.equal(p.with?.mode, "${{ needs.scan-plan.outputs.mode }}");
-  assert.equal(p.with?.ids, "${{ needs.scan-plan.outputs.ids }}");
-  assert.equal(p.with?.sha, "${{ needs.scan-plan.outputs.sha }}");
+  assert.equal(p.with?.mode, "${{ needs.scan-plan.outputs.mode || needs.ci-plan.outputs.mode }}");
+  assert.equal(p.with?.ids, "${{ needs.scan-plan.outputs.ids || needs.ci-plan.outputs.ids }}");
+  assert.equal(p.with?.sha, "${{ needs.scan-plan.outputs.sha || needs.ci-plan.outputs.sha }}");
   assert.equal(p.with?.token, "${{ steps.app.outputs.token || github.token }}");
   assert.equal(p.with?.["app-slug"], "${{ steps.app.outputs.app-slug }}");
   const downloads = stepUsing(job("publish"), "actions/download-artifact@");
   assert.deepEqual(downloads.map((d) => [d.with?.name, d["continue-on-error"] ?? false]), [["vuln-bot-plan", false], ["vuln-bot-fix", true]]);
   const [checkout] = stepUsing(job("publish"), "actions/checkout@");
   assert.equal(checkout?.with?.["persist-credentials"], true);
-  assert.equal(checkout?.with?.ref, "${{ needs.scan-plan.outputs.sha }}");
+  assert.equal(checkout?.with?.ref, "${{ needs.scan-plan.outputs.sha || needs.ci-plan.outputs.sha }}");
 });
 
 test("everything vuln-bot writes goes under runner.temp, never the checkout", () => {
@@ -179,8 +196,8 @@ test("the action: the token only as VULN_BOT_TOKEN, inputs never inside the scri
   for (const s of action.runs.steps) assert.ok(!(s.run ?? "").includes("${{"), `${s.name}: no expression in a script`);
   assert.ok(!(run.run ?? "").includes("VULN_BOT_TOKEN"), "the token is not an argument");
   assert.match(action.runs.steps.find((s) => s.name === "Install vuln-bot")!.run ?? "", /^npm ci --ignore-scripts/);
-  for (const input of ["stage", "token", "mode", "ids", "retry", "severity", "agent-dir", "report", "images", "plan", "fix-dir", "sha", "on-default-branch", "deadline", "app-slug"]) assert.ok(input in action.inputs, input);
-  assert.deepEqual(Object.keys(action.outputs).sort(), ["has-fix-work", "ids", "mode"]);
+  for (const input of ["stage", "token", "mode", "ids", "retry", "pr", "severity", "agent-dir", "report", "images", "plan", "fix-dir", "sha", "on-default-branch", "deadline", "app-slug"]) assert.ok(input in action.inputs, input);
+  assert.deepEqual(Object.keys(action.outputs).sort(), ["has-fix-work", "ids", "mode", "pr", "sha"]);
   assert.equal(action.runs.steps[0]!.with?.["node-version"], 22);
 });
 

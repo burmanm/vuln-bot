@@ -14,6 +14,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Value } from "typebox/value";
+import type { CiConfig } from "./core/ci.ts";
+import { BRANCH_PREFIX } from "./core/markers.ts";
 import { BOT_LABEL } from "./core/planner.ts";
 import { canonicalId, CheckConfig, ImagesConfig, type Mode, MODES, schemaErrors, SEVERITIES, type Severity, type Tracker, TRACKERS } from "./core/schemas.ts";
 
@@ -35,6 +37,7 @@ export const OPTIONS = {
   severity: { type: "string" },
   ids: { type: "string" },
   retry: { type: "string" },
+  pr: { type: "string" },
   repo: { type: "string" },
   "on-default-branch": { type: "string" },
   sha: { type: "string" },
@@ -59,6 +62,7 @@ export const OPTIONS_USAGE = `Options (empty values count as unset):
                                   lowest severity that gets an issue; default high
   --ids ID[,ID…]                  limit the run to these vulnerability IDs
   --retry true|false              try the --ids again whatever their last attempt was (plan, alerts tracker)
+  --pr NUMBER|vuln-bot/BRANCH     work on the failed CI of this bot PR instead of a scan (plan, publish)
   --repo owner/name               the repository (default GITHUB_REPOSITORY)
   --on-default-branch true|false  false forces dry-run (plan)
   --sha SHA                       the scanned commit
@@ -80,6 +84,8 @@ export interface Options {
   ids?: string[];
   /** Ignore the last attempt of `ids` (T-8). */
   retry: boolean;
+  /** The bot PR whose failed CI this run is about, by number or branch (C-3). */
+  pr?: number | string;
   repo?: string;
   onDefaultBranch: boolean;
   sha?: string;
@@ -127,7 +133,12 @@ export function parseOptions(argv: readonly string[], env: NodeJS.ProcessEnv = p
   if (raw.retry !== undefined) {
     if (!["true", "false"].includes(raw.retry)) throw new UsageError(`--retry must be true or false: ${raw.retry}`);
     opts.retry = raw.retry === "true";
-    if (opts.retry && opts.ids === undefined) throw new UsageError("--retry needs --ids, the IDs to try again");
+    if (opts.retry && opts.ids === undefined && raw.pr === undefined) throw new UsageError("--retry needs --ids, the IDs to try again");
+  }
+  if (raw.pr !== undefined) {
+    if (/^[1-9]\d{0,9}$/.test(raw.pr)) opts.pr = Number(raw.pr);
+    else if (new RegExp(`^${BRANCH_PREFIX}[A-Za-z0-9._-]{1,200}$`).test(raw.pr)) opts.pr = raw.pr;
+    else throw new UsageError(`--pr must be a PR number or a ${BRANCH_PREFIX} branch: ${JSON.stringify(raw.pr)}`);
   }
   const repo = raw.repo ?? env.GITHUB_REPOSITORY;
   if (repo !== undefined && repo !== "") {
@@ -184,6 +195,8 @@ export interface Settings {
   limits: { sessionMinutes: number; idleMinutes: number };
   /** Commands that must pass on a change before it becomes a PR (W-1). */
   checks: CheckConfig[];
+  /** CI jobs whose failure on a bot PR goes back to the agent, by workflow name (C-1). */
+  ci?: CiConfig;
   /** The images the repository ships and how each is updated (I-8). */
   images?: ImagesConfig;
 }
@@ -295,6 +308,12 @@ function validChecks(v: unknown): CheckConfig[] {
   return v as CheckConfig[];
 }
 
+function validCi(v: unknown): CiConfig {
+  const line = (s: unknown): boolean => typeof s === "string" && s.trim() !== "" && s.length <= 200 && !/[\r\n]/.test(s);
+  if (!isObject(v) || !Object.entries(v).every(([w, jobs]) => line(w) && Array.isArray(jobs) && jobs.length > 0 && jobs.length <= 50 && jobs.every(line))) throw new UsageError('vulnBot.ci must be {"<workflow name>": ["<job name>", ...]}');
+  return v as CiConfig;
+}
+
 function validSettings(v: Record<string, unknown>): Settings {
   const s: Settings = { ...DEFAULT_SETTINGS, limits: { ...DEFAULT_SETTINGS.limits } };
   if (v.fixer !== undefined) {
@@ -324,6 +343,7 @@ function validSettings(v: Record<string, unknown>): Settings {
     s.dependabot = v.dependabot;
   }
   if (v.checks !== undefined) s.checks = validChecks(v.checks);
+  if (v.ci !== undefined) s.ci = validCi(v.ci);
   if (v.images !== undefined) s.images = validImages(v.images);
   const limits = v.limits;
   if (limits !== undefined) {

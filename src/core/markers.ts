@@ -4,6 +4,7 @@
  *
  *   <!-- vuln-bot:issue {"v":1,"id":"CVE-…","lastAttempt":{…}} -->   last line of a bot issue
  *   <!-- vuln-bot:pr {"v":1,"ids":["CVE-…"],"scanSha":"…","run":"…"} -->   last line of a bot PR
+ *   <!-- vuln-bot:ci {"v":1,"run":"…"} -->   last line of the comment on a PR after its correction (C-4)
  *
  * The parsing rules follow review-bot's src/core/marker.ts (commit 7fcb9d0):
  * the marker is read only from its fixed place (the body's last non-empty
@@ -61,6 +62,11 @@ export function encodePrMarker(m: PrMarker): string {
   if (!Value.Check(PrMarker, m)) throw new MarkerError("invalid PR marker");
   return encode("pr", m);
 }
+
+/** On the comment that a correction leaves on the PR, whatever came of it: there is one round per PR (C-4). */
+export const ciMarker = (run: string): string => `<!-- ${MARKER_PREFIX}:ci ${escapeJson({ v: 1, run })} -->`;
+
+export const isCiComment = (body: string): boolean => new RegExp(`^<!-- ${MARKER_PREFIX}:ci \\{[^\\n]*\\} -->$`).test(lastLine(body) ?? "");
 
 /** A line that is, or tries to be, a marker of this bot. Status block lines are not markers. */
 const MARKER_LINE = /^\s*<!--\s*vuln-bot:(?!status\b)/;

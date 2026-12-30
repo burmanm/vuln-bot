@@ -92,6 +92,7 @@ describe("the plan for a bot PR's failed CI", () => {
     assert.deepEqual(p.ci!.failures, [{ workflow: "CI", job: "Build UI", step: "npm run build", log: "Run npm run build\nModule not found: [redacted]\nError: Process completed with exit code 1." }]);
     assert.deepEqual([p.ci!.pr, p.ci!.baseSha, p.ci!.results.length, p.alertNumbers], [w.pull.number, w.base, 2, { "CVE-1": 71, "CVE-2": 72 }]);
     assert.deepEqual(w.gh.writes(), []);
+    assert.doesNotMatch(readFileSync(join(w.work, "summary.md"), "utf8"), /Nothing to do/);
   });
 
   const job = (w: World) => w.gh.runs.find((r) => r.id === 500)!.jobs![0]!;
@@ -257,6 +258,8 @@ describe("the correction", { timeout: 60_000 }, () => {
     assert.equal(await w.publish(), 0);
     assert.deepEqual(w.gh.writes(), []);
     assert.equal(w.branch(), w.head);
-    assert.match(readFileSync(join(w.work, "summary.md"), "utf8"), /undoes the updates below/);
+    const summary = readFileSync(join(w.work, "summary.md"), "utf8");
+    assert.match(summary, /undoes the updates below/);
+    assert.doesNotMatch(summary, /Nothing to do|vuln-bot:ci/);
   });
 });

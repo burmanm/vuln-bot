@@ -280,7 +280,6 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
       {
         title: "vuln-bot fix",
         message: `${plain.entries.length > 0 ? `Plain code updated ${plain.entries.filter((e) => e.status === "fixed").map((e) => e.id).join(", ") || "nothing"}. ` : ""}${outcome.session.agent === false ? "No agent was needed." : `The agent session ended: ${outcome.session.endedBy}${outcome.session.errorKind ? ` (${outcome.session.errorKind})` : ""}${outcome.error ? `: ${outcome.error}` : ""}. Tool calls: ${outcome.session.toolCalls}; wall time: ${Math.round(outcome.session.wallMs / 1000)} s; the tree ${outcome.session.treeChanged ? "changed" : "did not change"}.`}${checkSummary(checker?.log ?? [], dropped ? failures : [])}`,
-        rows: [],
       },
       env,
     );

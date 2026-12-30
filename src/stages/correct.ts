@@ -60,8 +60,8 @@ export async function runCorrectStage(o: Options, ctx: StageContext): Promise<nu
     record.finishedAt = new Date(now()).toISOString();
     record.exitCode = code;
     writeRecord(runsDir, "publish", record, env);
-    appendSummary({ title: `vuln-bot correction (${o.mode})`, message, rows, tracker }, env);
-    if (comment !== undefined && env.GITHUB_STEP_SUMMARY) appendSummary({ title: "The comment vuln-bot would leave (dry-run)", message: comment, rows: [] }, env);
+    appendSummary({ title: `vuln-bot correction (${o.mode})`, message, tracker, ...(rows.length > 0 ? { rows } : {}) }, env);
+    if (comment !== undefined && env.GITHUB_STEP_SUMMARY) appendSummary({ title: "The comment vuln-bot would leave (dry-run)", message: comment.replace(/<!--[\s\S]*?-->/g, "").trim() }, env);
     io.stderr(`vuln-bot: ${message}\n`);
     return code;
   };

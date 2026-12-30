@@ -121,7 +121,7 @@ export async function runCiPlanStage(o: Options, ctx: StageContext): Promise<num
     record.finishedAt = new Date(now()).toISOString();
     writeRecord(runsDir, "plan-ci", record, env);
     writeOutputs({ mode, ids: "", sha: "", pr: "", "has-fix-work": "false", ...outputs }, env);
-    appendSummary({ title: `vuln-bot CI check (${mode})`, message, rows: [] }, env);
+    appendSummary({ title: `vuln-bot CI check (${mode})`, message }, env);
     io.stderr(`vuln-bot: ${message}\n`);
     return 0;
   };

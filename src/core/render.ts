@@ -305,7 +305,8 @@ export interface SummaryParts {
   title: string;
   /** Free text shown above the table (for example why a scan is unusable). */
   message?: string;
-  rows: readonly SummaryRow[];
+  /** Leave it out for text alone; an empty list says that there is nothing to do. */
+  rows?: readonly SummaryRow[];
   /** `alerts`: the rows' numbers are code scanning alerts, not issues. */
   tracker?: Tracker;
   conflicting?: readonly number[];
@@ -320,14 +321,14 @@ export interface SummaryParts {
 export function jobSummary(p: SummaryParts): string {
   const out = [`### ${p.title}`, ""];
   if (p.message !== undefined && p.message.trim() !== "") out.push(neutralizeMarkers(breakIssueRefs(safeSummary(p.message))), "");
-  if (p.rows.length > 0) {
+  if (p.rows !== undefined && p.rows.length > 0) {
     const alerts = p.tracker === "alerts";
     out.push(`| ID | Severity | ${alerts ? "Alert" : "Issue"} | Action | Outcome | Reason |`, "| --- | --- | --- | --- | --- | --- |");
     for (const r of p.rows) {
       out.push(`| ${cell(r.id)} | ${cell(r.severity)} | ${r.issue !== undefined ? `${alerts ? "" : "#"}${r.issue}` : ""} | ${cell(r.action)} | ${cell(r.outcome)} | ${cell(r.reason)} |`);
     }
     out.push("");
-  } else {
+  } else if (p.rows !== undefined) {
     out.push("Nothing to do.", "");
   }
   const list = (what: string, prs: readonly number[] | undefined) => {

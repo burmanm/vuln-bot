@@ -175,7 +175,7 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
     record.exitCode = code;
     writeRecord(runsDir, "publish", record, env);
     appendSummary({ title: `vuln-bot publish (${mode})`, ...(message !== undefined ? { message } : {}), rows, tracker }, env);
-    if (extra !== undefined && env.GITHUB_STEP_SUMMARY) appendSummary({ title: "The PR body vuln-bot would open (dry-run)", message: extra, rows: [] }, env);
+    if (extra !== undefined && env.GITHUB_STEP_SUMMARY) appendSummary({ title: "The PR body vuln-bot would open (dry-run)", message: extra }, env);
     return code;
   };
 

@@ -14,6 +14,11 @@ export const MODES = ["dry-run", "issues", "full"] as const;
 export type Mode = (typeof MODES)[number];
 export const Mode = Type.Enum(MODES);
 
+/** Where findings are tracked: GitHub issues, or code scanning alerts in the Security tab (T-1). */
+export const TRACKERS = ["issues", "alerts"] as const;
+export type Tracker = (typeof TRACKERS)[number];
+export const Tracker = Type.Enum(TRACKERS);
+
 /** The attempt outcomes. All but `pr-opened` block further attempts until the fix text changes or the retry label is added (U-11). */
 export const ATTEMPT_OUTCOMES = ["pr-opened", "not-fixed", "timed-out", "refused", "declined", "not-fixed-after-merge"] as const;
 export type AttemptOutcome = (typeof ATTEMPT_OUTCOMES)[number];
@@ -189,6 +194,14 @@ export const LastAttempt = Type.Object(
 );
 export type LastAttempt = Static<typeof LastAttempt>;
 
+/** An attempt as `attempts.json` keeps it (T-6): with alerts there is no issue comment for the reason. */
+export const Attempt = Type.Object({ ...LastAttempt.properties, note: Type.Optional(Type.String()) }, { additionalProperties: false });
+export type Attempt = Static<typeof Attempt>;
+
+/** `attempts.json` on the branch `vuln-bot-state`: the last attempt per ID (T-6). */
+export const AttemptsFile = Type.Object({ v: Type.Literal(1), attempts: Type.Record(Type.String(), Attempt) }, { additionalProperties: false });
+export type AttemptsFile = Static<typeof AttemptsFile>;
+
 export const IssueMarker = Type.Object(
   {
     v: Type.Literal(1),
@@ -216,8 +229,11 @@ export const Plan = Type.Object(
     run: Type.String(),
     mode: Mode,
     scanSha: Sha,
+    tracker: Tracker,
     fix: Type.Object({ ids: Type.Array(Type.String()), findings: Type.Array(Finding) }, { additionalProperties: false }),
     issueNumbers: Type.Record(Type.String(), Type.Integer({ minimum: 1 })),
+    /** Code scanning alert per ID, with the `alerts` tracker. */
+    alertNumbers: Type.Optional(Type.Record(Type.String(), Type.Integer({ minimum: 1 }))),
     retryLabelSeen: Type.Array(Type.String()),
   },
   { additionalProperties: false },

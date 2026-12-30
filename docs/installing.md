@@ -96,6 +96,7 @@ the defaults key by key, and its agents over the default agents by name:
 | `vulnBot.commitPrefix` | `chore(deps):` |
 | `vulnBot.reviewers` | none |
 | `vulnBot.issueLabels` | none: labels for the issues vuln-bot opens, next to `vuln-bot`. Missing ones are created; issues that already exist are not relabelled |
+| `vulnBot.tracker` | `issues`; `alerts` uses the Security tab, see [Code scanning alerts](#code-scanning-alerts-instead-of-issues-optional) |
 | `vulnBot.dependabot` | `false`: read the open Dependabot alerts too, see [Dependabot alerts](#dependabot-alerts-optional) |
 | `vulnBot.limits.sessionMinutes` | 45 |
 | `vulnBot.limits.idleMinutes` | 20 |
@@ -147,6 +148,43 @@ with Mend's findings by ID, so a vulnerability both report has one issue.
 - Dismissing an alert on GitHub closes its issue in the next run, unless Mend
   reports the ID too.
 - When the alerts cannot be read, the run fails and no issue changes.
+
+### Code scanning alerts instead of issues (optional)
+
+With `vulnBot.tracker` set to `alerts`, vuln-bot opens no issues. Its findings
+are alerts under Security → Code scanning, from the tool `vuln-bot`: one per
+vulnerability ID and one per shipped image version.
+
+1. **Check the licence.** A private or internal repository needs GitHub Code
+   Security (Advanced Security). Without it the run fails with a 403.
+2. **Change the scan-plan job's permissions:** `security-events: write` in
+   place of `issues: write`. The other jobs stay as they are.
+3. **Set** `"tracker": "alerts"` under `vulnBot` in the agent directory's
+   `settings.json`.
+4. **Hand Dependabot its own alerts.** Set `vulnBot.dependabot` to `true`, give
+   the job `vulnerability-alerts: read`, and turn on Dependabot security
+   updates in the repository's settings. vuln-bot then leaves every ID with an
+   open Dependabot alert to Dependabot, whose PRs GitHub links to the alerts.
+   While security updates are off, nobody opens PRs for those IDs.
+5. **Check the first upload.** Run `issues` mode twice. The second run must
+   leave the same alerts open, with the same numbers.
+
+What differs from issues:
+
+- **Closing.** Merging a bot PR closes nothing. The alert closes when the next
+  nightly run no longer finds the ID.
+- **Won't fix.** Dismiss the alert. vuln-bot makes no PR for it until someone
+  reopens it.
+- **Retrying.** Run the workflow by hand with the IDs in `ids` and `retry` on.
+  There is no label.
+- **`ids`** limits only the fix work. The alerts always show the whole scan.
+- **Attempts** are kept in `attempts.json` on the branch `vuln-bot-state`,
+  which the publish job creates. Deleting it makes vuln-bot try blocked IDs
+  again. A ruleset that covers every branch must let the publish token write
+  to it.
+- **A check that PRs link an issue** fails for bot PRs. Exclude `vuln-bot/**`
+  from it.
+- **Existing vuln-bot issues** are not touched. Close them by hand.
 
 ### Images (optional)
 
@@ -229,6 +267,8 @@ A manual run on a branch other than the default branch is always `dry-run`.
   the next attempt. It also retries when the fix text changes.
 - When a bot PR conflicts with the default branch, merge the default branch
   into it by hand; the job summary lists conflicting bot PRs.
+- With the `alerts` tracker, see
+  [what differs](#code-scanning-alerts-instead-of-issues-optional).
 - To stop tracking an ID, add it to Mend's bypass list, and dismiss its
   Dependabot alert if there is one; vuln-bot has no "won't fix" state.
 - Each run uploads its records (`vuln-bot-record-*`, 30 days) and the fix
@@ -238,5 +278,6 @@ A manual run on a branch other than the default branch is always `dry-run`.
 
 - Unset `VULN_BOT_MODE`, set it to `dry-run`, or disable the workflow. Open
   issues and PRs stay as they are.
-- To remove vuln-bot, delete the workflow file and the `vuln-bot` labels.
-  Nothing else is stored.
+- To remove vuln-bot, delete the workflow file and the `vuln-bot` labels. With
+  the `alerts` tracker, also delete the branch `vuln-bot-state` and vuln-bot's
+  code scanning analyses. Nothing else is stored.

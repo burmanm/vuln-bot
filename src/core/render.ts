@@ -6,7 +6,7 @@
  */
 import { breakIssueRefs, codeSpan, safeLine, safeSummary, safeText, tableCell } from "./markdown.ts";
 import { encodeIssueMarker, encodePrMarker, neutralizeMarkers, replaceMarkerLine, replaceStatusBlock, STATUS_CLOSE, STATUS_OPEN } from "./markers.ts";
-import { type AttemptOutcome, type Finding, type FixResultEntry, type ImageInfo, type IssueMarker, isImageId, type PrMarker, type Severity } from "./schemas.ts";
+import { type AttemptOutcome, type Finding, type FixResultEntry, type ImageInfo, type IssueMarker, isImageId, type PrMarker, type Severity, type Tracker } from "./schemas.ts";
 
 export const RETRY_LABEL = "vuln-bot/retry-update";
 
@@ -27,7 +27,13 @@ export type IssueStatus =
   | { kind: "no-fix" }
   | { kind: "fixable" }
   | { kind: "pr-open"; pr: number }
-  | { kind: "attempt"; outcome: AttemptOutcome; pr?: number; retrying: boolean };
+  | { kind: "attempt"; outcome: AttemptOutcome; pr?: number; retrying: boolean; note?: string }
+  | { kind: "dismissed" };
+
+/** Set when the text goes into a code scanning alert (T-1): `prBase` is the URL before a PR's number. */
+export interface AlertText {
+  prBase: string;
+}
 
 const OUTCOME_TEXT: Record<AttemptOutcome, string> = {
   "pr-opened": "a PR was opened",
@@ -40,7 +46,7 @@ const OUTCOME_TEXT: Record<AttemptOutcome, string> = {
 
 /** The same for an image finding (I-3). */
 const outcomeText = (o: AttemptOutcome, image: boolean): string => (image && o === "not-fixed-after-merge" ? "the PR was merged, but the repository still ships this image version" : OUTCOME_TEXT[o]);
-const retryText = (image: boolean): string => `vuln-bot tries again when ${image ? "there is a newer release to update to" : "the fix text changes"}, or when the label \`${RETRY_LABEL}\` is added.`;
+const retryText = (image: boolean, alert = false): string => `vuln-bot tries again when ${image ? "there is a newer release to update to" : "the fix text changes"}, or when ${alert ? "its workflow is run by hand with this ID in `ids` and `retry` on" : `the label \`${RETRY_LABEL}\` is added`}.`;
 
 /** Rows of an image's vulnerability table; the body has a size limit, and one image can have hundreds. */
 const MAX_IMAGE_ROWS = 50;
@@ -66,7 +72,8 @@ function cell(s: string): string {
   return neutralizeMarkers(breakIssueRefs(tableCell(s)));
 }
 
-function statusLine(s: IssueStatus, image: boolean, manual = false): string {
+function statusLine(s: IssueStatus, image: boolean, manual = false, alert?: AlertText): string {
+  const prText = (n: number) => (alert === undefined ? `PR #${n}` : `[PR ${n}](${alert.prBase}${n})`);
   if (manual && s.kind !== "pr-open") return `No PR will come: ${MANUAL_FIX}.`;
   switch (s.kind) {
     case "no-fix":
@@ -74,13 +81,16 @@ function statusLine(s: IssueStatus, image: boolean, manual = false): string {
     case "fixable":
       return "A fix is available. vuln-bot will try it in its next full run.";
     case "pr-open":
-      return `PR #${s.pr} is open for this vulnerability.`;
+      return `${prText(s.pr)} is open for this vulnerability.`;
+    case "dismissed":
+      return "This alert was dismissed, so vuln-bot makes no PR for it. Reopen the alert to change that.";
     case "attempt": {
-      const pr = s.pr !== undefined ? ` (PR #${s.pr})` : "";
-      const why = `Last attempt${pr}: ${s.outcome}, ${outcomeText(s.outcome, image)}.`;
+      const pr = s.pr !== undefined ? ` (${prText(s.pr)})` : "";
+      const note = s.note !== undefined && s.note.trim() !== "" ? ` Reason: ${inertLine(s.note)}` : "";
+      const why = `Last attempt${pr}: ${s.outcome}, ${outcomeText(s.outcome, image)}.${note}`;
       return s.retrying
         ? `${why} vuln-bot will try again.`
-        : `${why} ${retryText(image)}`;
+        : `${why} ${retryText(image, alert !== undefined)}`;
     }
   }
 }
@@ -91,8 +101,8 @@ function statusLine(s: IssueStatus, image: boolean, manual = false): string {
  * different set of build files from one scan of the same commit to the next,
  * and every difference here rewrites the issue (item 9).
  */
-export function statusBlock(f: Finding, status: IssueStatus): string {
-  if (f.image !== undefined) return imageStatusBlock(f, f.image, status);
+export function statusBlock(f: Finding, status: IssueStatus, alert?: AlertText): string {
+  if (f.image !== undefined) return imageStatusBlock(f, f.image, status, alert);
   const rows = f.libraries.map((l) => `| ${cell(l.file)} |`);
   return [
     "### Status",
@@ -101,7 +111,7 @@ export function statusBlock(f: Finding, status: IssueStatus): string {
     ...(f.dependabot?.alone === true ? [`- **Advisory:** ${f.url === "" ? "no link" : codeSpan(f.url)}`] : [`- **Mend:** ${f.url === "" ? "no link" : codeSpan(f.url)}`]),
     ...(f.dependabot !== undefined ? [`- **Dependabot:** ${alertLinks(f.dependabot.alerts)}`] : []),
     `- **Fix:** ${f.fix.available || f.fix.manual === true ? codeSpan(f.fix.text) : "none listed"}${f.fix.available && f.fix.url !== "" ? ` (${codeSpan(f.fix.url)})` : ""}`,
-    `- **vuln-bot:** ${statusLine(status, false, f.fix.manual === true)}`,
+    `- **vuln-bot:** ${statusLine(status, false, f.fix.manual === true, alert)}`,
     "",
     "| Library |",
     "| --- |",
@@ -115,7 +125,7 @@ function alertLinks(urls: readonly string[]): string {
   return `${urls.slice(0, MAX_ALERT_LINKS).map((u) => codeSpan(u)).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
 }
 
-function imageStatusBlock(f: Finding, image: ImageInfo, status: IssueStatus): string {
+function imageStatusBlock(f: Finding, image: ImageInfo, status: IssueStatus, alert?: AlertText): string {
   const all = image.vulnerabilities;
   const t = image.target;
   const update =
@@ -129,7 +139,7 @@ function imageStatusBlock(f: Finding, image: ImageInfo, status: IssueStatus): st
     `- **Severity:** ${f.severity} (score ${f.score}); ${all.length} vulnerabilities at or above the threshold`,
     `- **Component:** ${image.component === undefined ? "none declared" : codeSpan(image.component)}`,
     `- **Update:** ${update}`,
-    `- **vuln-bot:** ${statusLine(status, true)}`,
+    `- **vuln-bot:** ${statusLine(status, true, false, alert)}`,
     "",
     "| Vulnerability | Severity | Package | Version | Fixed in package version |",
     "| --- | --- | --- | --- | --- |",
@@ -163,6 +173,15 @@ export function updatedIssueBody(current: string, f: Finding, marker: IssueMarke
 /** An existing issue's body with only its marker rewritten (no finding at hand). */
 export function remarkedIssueBody(current: string, marker: IssueMarker): string {
   return replaceMarkerLine(current, encodeIssueMarker(marker));
+}
+
+/** A code scanning alert's text: what the ID is, and the status block (T-1). */
+export function alertHelp(f: Finding, status: IssueStatus, alert: AlertText): string {
+  const what =
+    f.image !== undefined
+      ? `The default branch ships ${codeSpan(f.image.ref)}, in which osv-scanner finds the vulnerabilities below. The alert closes when the repository no longer ships this version, or its scan is clean.`
+      : `${reporters([f]).join(" and ")} ${f.dependabot?.alone === false ? "report" : "reports"} **${inertLine(f.id)}** in this repository's dependencies on the default branch. The alert closes when it is no longer reported.`;
+  return [what, "", ...(f.description.trim() === "" ? [] : [inert(f.description), ""]), statusBlock(f, status, alert), ""].join("\n");
 }
 
 export type StateComment =
@@ -201,18 +220,26 @@ export function stateComment(c: StateComment, runUrl: string | undefined, image 
 
 /**
  * The PR body: the table, the agent's notes made inert, one `Fixes #N` line
- * per fixed ID with an issue, and the marker as the last line.
+ * per fixed ID with an issue, and the marker as the last line. With
+ * `alertUrls` (T-1) the table links the alerts instead, and nothing is closed
+ * by the merge.
  */
-export function prBody(results: readonly FixResultEntry[], findings: readonly Finding[], issueNumbers: Readonly<Record<string, number>>, marker: PrMarker): string {
+export function prBody(results: readonly FixResultEntry[], findings: readonly Finding[], issueNumbers: Readonly<Record<string, number>>, marker: PrMarker, alertUrls?: Readonly<Record<string, string>>): string {
   const byId = new Map(findings.map((f) => [f.id, f]));
   const fixed = results.filter((r) => r.status === "fixed");
-  const issue = (id: string) => (Object.hasOwn(issueNumbers, id) ? `#${issueNumbers[id]}` : "");
+  const issue = (id: string) => {
+    if (alertUrls !== undefined) return Object.hasOwn(alertUrls, id) ? `[alert](${alertUrls[id]})` : "";
+    return Object.hasOwn(issueNumbers, id) ? `#${issueNumbers[id]}` : "";
+  };
   const rows = fixed.map((r) => {
     const f = byId.get(r.id);
     return `| ${cell(r.id)} | ${f?.severity ?? ""} | ${cell(f?.image?.repository ?? f?.libraries.map((l) => l.file).join(", ") ?? "")} | ${cell(r.from)} | ${cell(r.to)} | ${issue(r.id)} |`;
   });
   const notes = results.map((r) => `- ${cell(r.id)} (${r.status}): ${r.note.trim() === "" ? "no note" : inert(r.note, { indent: 2, inline: true })}`);
-  const fixes = fixed.filter((r) => Object.hasOwn(issueNumbers, r.id)).map((r) => `Fixes #${issueNumbers[r.id]}`);
+  const fixes =
+    alertUrls !== undefined
+      ? ["The alerts close when a nightly scan of the default branch no longer finds these IDs."]
+      : fixed.filter((r) => Object.hasOwn(issueNumbers, r.id)).map((r) => `Fixes #${issueNumbers[r.id]}`);
   const images = fixed.flatMap((r) => {
     const image = byId.get(r.id)?.image;
     const t = image?.target;
@@ -224,7 +251,7 @@ export function prBody(results: readonly FixResultEntry[], findings: readonly Fi
   return [
     `vuln-bot updates dependencies to fix vulnerabilities that ${reporters(findings.filter((f) => results.some((r) => r.id === f.id))).join(" or ") || "the scan"} reports on the default branch. A person reviews and merges this PR; the PR's own Mend run and CI check the change.`,
     "",
-    "| ID | Severity | Library | From | To | Issue |",
+    `| ID | Severity | Library | From | To | ${alertUrls !== undefined ? "Alert" : "Issue"} |`,
     "| --- | --- | --- | --- | --- | --- |",
     ...rows,
     "",
@@ -256,6 +283,8 @@ export interface SummaryParts {
   /** Free text shown above the table (for example why a scan is unusable). */
   message?: string;
   rows: readonly SummaryRow[];
+  /** `alerts`: the rows' numbers are code scanning alerts, not issues. */
+  tracker?: Tracker;
   conflicting?: readonly number[];
   obsolete?: readonly number[];
   unknownMergeState?: readonly number[];
@@ -269,9 +298,10 @@ export function jobSummary(p: SummaryParts): string {
   const out = [`### ${p.title}`, ""];
   if (p.message !== undefined && p.message.trim() !== "") out.push(neutralizeMarkers(breakIssueRefs(safeSummary(p.message))), "");
   if (p.rows.length > 0) {
-    out.push("| ID | Severity | Issue | Action | Outcome | Reason |", "| --- | --- | --- | --- | --- | --- |");
+    const alerts = p.tracker === "alerts";
+    out.push(`| ID | Severity | ${alerts ? "Alert" : "Issue"} | Action | Outcome | Reason |`, "| --- | --- | --- | --- | --- | --- |");
     for (const r of p.rows) {
-      out.push(`| ${cell(r.id)} | ${cell(r.severity)} | ${r.issue !== undefined ? `#${r.issue}` : ""} | ${cell(r.action)} | ${cell(r.outcome)} | ${cell(r.reason)} |`);
+      out.push(`| ${cell(r.id)} | ${cell(r.severity)} | ${r.issue !== undefined ? `${alerts ? "" : "#"}${r.issue}` : ""} | ${cell(r.action)} | ${cell(r.outcome)} | ${cell(r.reason)} |`);
     }
     out.push("");
   } else {

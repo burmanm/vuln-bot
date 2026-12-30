@@ -5,13 +5,16 @@
  * `Link` headers, recording every request, and fault injection (`afterEffect`:
  * the write took effect, then the request failed; `network`: fetch throws).
  * The routes are vuln-bot's: the GraphQL issues query with linked PRs, and
- * REST issues, comments, labels, pulls, users and refs.
+ * REST issues, comments, labels, pulls, users and refs, and for the alerts
+ * tracker code scanning and the files of one state branch.
  *
  * Like GitHub, a PR whose body has `Fixes #N` is linked to issue N, and
  * `closedByPullRequestsReferences(includeClosedPrs: true)` returns it in any
  * state, merged included (whether GitHub does that for merged PRs is to be
  * verified on the first merged bot PR; see the design's Risks table).
  */
+import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import type { FetchLike } from "./client.ts";
 
 export interface FakeIssue {
@@ -35,6 +38,25 @@ export interface FakePull {
   body: string;
   labels: string[];
   reviewers: string[];
+  /** The head repository, when it is a fork. */
+  fork?: string;
+}
+
+/** A code scanning alert. Like GitHub, it is the same alert while rule, path and fingerprint are. */
+export interface FakeScanningAlert {
+  number: number;
+  state: "open" | "dismissed" | "fixed";
+  rule: string;
+  path: string;
+  fingerprint: string;
+  help: string;
+}
+
+interface UploadedSarif {
+  runs: Array<{
+    tool: { driver: { rules: Array<{ id: string; help: { markdown: string } }> } };
+    results: Array<{ ruleId: string; ruleIndex: number; locations: Array<{ physicalLocation: { artifactLocation: { uri: string } } }>; partialFingerprints: { primaryLocationLineHash: string } }>;
+  }>;
 }
 
 export interface RecordedRequest {
@@ -68,6 +90,13 @@ export class FakeGitHub {
   labels = new Map<string, string>();
   /** Open Dependabot alerts, as the REST API returns them. */
   dependabotAlerts: unknown[] = [];
+  scanningAlerts: FakeScanningAlert[] = [];
+  /** Every SARIF upload, decoded, with the ref and commit it was for. */
+  uploads: Array<{ ref: string; sha: string; sarif: UploadedSarif }> = [];
+  /** What GitHub says about an upload. */
+  sarifStatus: { processing_status: string; errors: string[] | null } = { processing_status: "complete", errors: null };
+  /** Files on branches, by `<branch>:<path>`. */
+  files = new Map<string, string>();
   branches = new Set<string>();
   users = new Map<string, number>([["vuln-bot-app[bot]", 4242]]);
   requests: RecordedRequest[] = [];
@@ -77,6 +106,7 @@ export class FakeGitHub {
   /** Called before each request is handled (to change state between calls). */
   onRequest: ((r: RecordedRequest) => void) | undefined;
 
+  private gitObjects = new Map<string, ReadonlyArray<readonly [string, string]>>();
   private nextNumber = 1;
   private clock = 0;
 
@@ -157,7 +187,27 @@ export class FakeGitHub {
   }
 
   private restPull(p: FakePull) {
-    return { number: p.number, state: p.state, merged: p.merged, title: p.title, body: p.body, html_url: `https://github.test/${this.repo}/pull/${p.number}`, head: { ref: p.head }, base: { ref: p.base } };
+    return { number: p.number, state: p.state, merged: p.merged, title: p.title, body: p.body, html_url: `https://github.test/${this.repo}/pull/${p.number}`, head: { ref: p.head, repo: { full_name: p.fork ?? this.repo } }, base: { ref: p.base } };
+  }
+
+  /** An analysis replaces the last one: alerts it lacks are fixed, and a dismissed one stays dismissed. */
+  private analyse(sarif: UploadedSarif): void {
+    const run = sarif.runs[0]!;
+    const seen = new Set<FakeScanningAlert>();
+    for (const r of run.results) {
+      const path = r.locations[0]!.physicalLocation.artifactLocation.uri;
+      const fingerprint = r.partialFingerprints.primaryLocationLineHash;
+      let a = this.scanningAlerts.find((x) => x.rule === r.ruleId && x.path === path && x.fingerprint === fingerprint);
+      if (a === undefined) this.scanningAlerts.push((a = { number: this.scanningAlerts.length + 1, state: "open", rule: r.ruleId, path, fingerprint, help: "" }));
+      if (a.state === "fixed") a.state = "open";
+      a.help = run.tool.driver.rules[r.ruleIndex]!.help.markdown;
+      seen.add(a);
+    }
+    for (const a of this.scanningAlerts) if (!seen.has(a) && a.state === "open") a.state = "fixed";
+  }
+
+  private static blob(content: string): string {
+    return createHash("sha1").update(content).digest("hex");
   }
 
   private handle(r: RecordedRequest, u: URL): Response {
@@ -170,6 +220,51 @@ export class FakeGitHub {
     if (r.method === "GET" && p === base) return json(200, { default_branch: this.defaultBranch });
 
     if (r.method === "GET" && p === `${base}/dependabot/alerts` && u.searchParams.get("state") === "open") return this.list(this.dependabotAlerts, u);
+
+    if (r.method === "GET" && p === `${base}/code-scanning/alerts`) {
+      if (this.uploads.length === 0) return json(404, { message: "no analysis found" });
+      if (u.searchParams.get("tool_name") !== "vuln-bot") return json(200, []);
+      const state = u.searchParams.get("state");
+      return this.list(this.scanningAlerts.filter((a) => state === null || a.state === state).map((a) => ({ number: a.number, state: a.state, rule: { id: a.rule } })), u);
+    }
+    if (r.method === "POST" && p === `${base}/code-scanning/sarifs`) {
+      const sarif = JSON.parse(gunzipSync(Buffer.from(String(body.sarif), "base64")).toString("utf8")) as UploadedSarif;
+      this.uploads.push({ ref: String(body.ref), sha: String(body.commit_sha), sarif });
+      if (this.sarifStatus.processing_status === "complete") this.analyse(sarif);
+      return json(202, { id: `sarif-${this.uploads.length}`, url: "" });
+    }
+    if (r.method === "GET" && p.startsWith(`${base}/code-scanning/sarifs/`)) return json(200, this.sarifStatus);
+
+    if ((x = new RegExp(`^${base}/contents/(.+)$`).exec(p))) {
+      const branch = r.method === "GET" ? (u.searchParams.get("ref") ?? this.defaultBranch) : String(body.branch);
+      const key = `${branch}:${x[1]}`;
+      const current = this.files.get(key);
+      if (r.method === "GET") return current === undefined ? json(404, { message: "Not Found" }) : json(200, { content: Buffer.from(current).toString("base64").replace(/(.{60})/g, "$1\n"), sha: FakeGitHub.blob(current) });
+      if (r.method === "PUT") {
+        if (!this.branches.has(branch)) return json(404, { message: `Branch ${branch} not found` });
+        if (current !== undefined && body.sha === undefined) return json(422, { message: `Invalid request. "sha" wasn't supplied.` });
+        if (current !== undefined && body.sha !== FakeGitHub.blob(current)) return json(409, { message: `${x[1]} does not match ${String(body.sha)}` });
+        this.files.set(key, Buffer.from(String(body.content), "base64").toString("utf8"));
+        return json(200, {});
+      }
+    }
+    if (r.method === "POST" && p === `${base}/git/trees`) {
+      const sha = `tree-${this.nextNumber++}`;
+      this.gitObjects.set(sha, (body.tree as Array<{ path: string; content: string }>).map((t) => [t.path, t.content] as const));
+      return json(201, { sha });
+    }
+    if (r.method === "POST" && p === `${base}/git/commits`) {
+      const sha = `commit-${this.nextNumber++}`;
+      this.gitObjects.set(sha, this.gitObjects.get(String(body.tree)) ?? []);
+      return json(201, { sha });
+    }
+    if (r.method === "POST" && p === `${base}/git/refs`) {
+      const branch = String(body.ref).replace("refs/heads/", "");
+      if (this.branches.has(branch)) return json(422, { message: "Reference already exists" });
+      this.branches.add(branch);
+      for (const [path, content] of this.gitObjects.get(String(body.sha)) ?? []) this.files.set(`${branch}:${path}`, content);
+      return json(201, { ref: body.ref });
+    }
 
     if (r.method === "GET" && p === `${base}/issues`) {
       const label = u.searchParams.get("labels");
@@ -225,6 +320,10 @@ export class FakeGitHub {
       if (!issue || !issue.labels.includes(name)) return json(404, { message: "Label does not exist" });
       issue.labels = issue.labels.filter((l) => l !== name);
       return json(200, issue.labels.map((n) => ({ name: n })));
+    }
+    if (r.method === "GET" && (x = new RegExp(`^${base}/pulls/(\\d+)$`).exec(p))) {
+      const pull = this.pulls.find((pl) => pl.number === Number(x![1]));
+      return pull ? json(200, { ...this.restPull(pull), mergeable: pull.mergeable === "UNKNOWN" ? null : pull.mergeable === "MERGEABLE" }) : json(404, { message: "Not Found" });
     }
     if (r.method === "GET" && p === `${base}/pulls`) {
       const head = u.searchParams.get("head");

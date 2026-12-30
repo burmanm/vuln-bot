@@ -9,12 +9,19 @@
  * the highest-numbered one. GitHub search is never used: it lags behind
  * writes, which would let the bot open duplicate issues.
  *
+ * With the `alerts` tracker (T-1) there are no issues to go through: bot PRs
+ * are the open PRs from `vuln-bot/` branches and the ones named by number
+ * (T-7), findings are uploaded as SARIF, and attempts are kept in
+ * `attempts.json` on the branch `vuln-bot-state` (T-6).
+ *
  * Writes that may take effect and still fail (POST) are retried only with a
  * probe that first looks for the effect.
  */
-import { decodeIssueMarker } from "../core/markers.ts";
+import { gzipSync } from "node:zlib";
+import { Value } from "typebox/value";
+import { BRANCH_PREFIX, decodeIssueMarker } from "../core/markers.ts";
 import type { BotIssue, BotPr } from "../core/planner.ts";
-import { canonicalId } from "../core/schemas.ts";
+import { type Attempt, AttemptsFile, canonicalId, schemaErrors } from "../core/schemas.ts";
 import { GitHubApiError, type GitHubClient } from "./client.ts";
 
 export const LABEL_COLORS: Record<string, string> = {
@@ -85,7 +92,25 @@ interface RestPull {
   number: number;
   html_url: string;
   state: string;
-  head: { ref: string };
+  head: { ref: string; repo?: { full_name: string } | null };
+}
+interface RestPullDetail extends RestPull {
+  merged: boolean;
+  /** null while GitHub computes it. */
+  mergeable: boolean | null;
+  body: string | null;
+}
+
+/** The branch and file that keep the attempts (T-6). Not under `vuln-bot/`, which is for fix branches. */
+export const STATE_BRANCH = "vuln-bot-state";
+export const ATTEMPTS_PATH = "attempts.json";
+const STATE_MESSAGE = "vuln-bot: record attempts";
+
+/** A code scanning alert, as far as vuln-bot reads it. */
+export interface ScanningAlert {
+  number: number;
+  /** The rule ID, which is the finding's ID. */
+  id: string;
 }
 
 const MAX_PAGES = 40;
@@ -214,6 +239,119 @@ export class Repo {
       if (e instanceof GitHubApiError && e.status === 404) return false;
       throw e;
     }
+  }
+
+  // ---- the alerts tracker (T-1) ---------------------------------------------------------------
+
+  /**
+   * Every open PR from a `vuln-bot/` branch of this repository, and the bot
+   * PRs in `numbers` whatever their state, highest number first.
+   */
+  async listBotPulls(numbers: Iterable<number> = []): Promise<LinkedPr[]> {
+    const open = await this.client.paginate<RestPull>(`${this.base}/pulls?state=open`);
+    const full = `${this.owner}/${this.name}`.toLowerCase();
+    const ours = open.filter((p) => p.head.ref.startsWith(BRANCH_PREFIX) && p.head.repo?.full_name.toLowerCase() === full);
+    const out: LinkedPr[] = [];
+    for (const n of [...new Set([...ours.map((p) => p.number), ...numbers])].sort((a, b) => b - a)) {
+      const p = await this.client.get<RestPullDetail>(`${this.base}/pulls/${n}`);
+      if (!p.head.ref.startsWith(BRANCH_PREFIX)) continue;
+      out.push({
+        number: p.number,
+        state: p.merged ? "MERGED" : p.state === "open" ? "OPEN" : "CLOSED",
+        merged: p.merged,
+        mergeable: p.mergeable === null ? "UNKNOWN" : p.mergeable ? "MERGEABLE" : "CONFLICTING",
+        headRef: p.head.ref,
+        body: p.body ?? "",
+      });
+    }
+    return out;
+  }
+
+  /** The tool's code scanning alerts in one state. GitHub answers 404 while the repository has no analysis. */
+  async listScanningAlerts(tool: string, state: "open" | "dismissed"): Promise<ScanningAlert[]> {
+    try {
+      const alerts = await this.client.paginate<{ number: number; rule: { id: string | null } }>(`${this.base}/code-scanning/alerts?tool_name=${encodeURIComponent(tool)}&state=${state}`);
+      return alerts.flatMap((a) => (typeof a.rule.id === "string" ? [{ number: a.number, id: canonicalId(a.rule.id) }] : []));
+    } catch (e) {
+      if (e instanceof GitHubApiError && e.status === 404) return [];
+      throw e;
+    }
+  }
+
+  /** Upload an analysis; returns the upload's ID. The same file twice has the effect of one. */
+  async uploadSarif(o: { sha: string; ref: string; sarif: unknown }): Promise<string> {
+    const sarif = gzipSync(JSON.stringify(o.sarif)).toString("base64");
+    const res = await this.client.request<{ id: string }>("POST", `${this.base}/code-scanning/sarifs`, { body: { commit_sha: o.sha, ref: o.ref, sarif }, idempotent: true });
+    return res.data.id;
+  }
+
+  /** Where GitHub is with an upload; one it does not know yet is pending. */
+  async sarifStatus(id: string): Promise<{ status: "pending" | "complete" | "failed"; errors: string[] }> {
+    try {
+      const s = await this.client.get<{ processing_status: "pending" | "complete" | "failed"; errors?: string[] | null }>(`${this.base}/code-scanning/sarifs/${encodeURIComponent(id)}`);
+      return { status: s.processing_status, errors: s.errors ?? [] };
+    } catch (e) {
+      if (e instanceof GitHubApiError && e.status === 404) return { status: "pending", errors: [] };
+      throw e;
+    }
+  }
+
+  /**
+   * The recorded attempts; none while the branch or the file does not exist.
+   * A file that does not parse is an error: reading it as empty would start
+   * the agent again for every blocked ID.
+   */
+  async readAttempts(): Promise<Record<string, Attempt>> {
+    return (await this.attemptsFile()).attempts;
+  }
+
+  private async attemptsFile(): Promise<{ attempts: Record<string, Attempt>; blob?: string }> {
+    let file: { content: string; sha: string };
+    try {
+      file = await this.client.get<{ content: string; sha: string }>(`${this.base}/contents/${ATTEMPTS_PATH}?ref=${STATE_BRANCH}`);
+    } catch (e) {
+      if (e instanceof GitHubApiError && e.status === 404) return { attempts: {} };
+      throw e;
+    }
+    let data: unknown;
+    try {
+      data = JSON.parse(Buffer.from(file.content, "base64").toString("utf8"));
+    } catch {
+      throw new Error(`${ATTEMPTS_PATH} on ${STATE_BRANCH} is not JSON`);
+    }
+    if (!Value.Check(AttemptsFile, data)) throw new Error(`${ATTEMPTS_PATH} on ${STATE_BRANCH} does not match its schema: ${schemaErrors(AttemptsFile, data)}`);
+    return { attempts: data.attempts, blob: file.sha };
+  }
+
+  /**
+   * Set the attempts of these IDs and keep the others, in one commit. When
+   * someone else wrote in between, GitHub refuses the write (409, or 422 for
+   * a file or branch that now exists), and it is made again on the new state.
+   */
+  async recordAttempts(update: Readonly<Record<string, Attempt>>): Promise<void> {
+    for (let tries = 1; ; tries++) {
+      const { attempts, blob } = await this.attemptsFile();
+      const merged = Object.fromEntries(Object.entries({ ...attempts, ...update }).sort(([a], [b]) => (a < b ? -1 : 1)));
+      const text = `${JSON.stringify({ v: 1, attempts: merged } satisfies AttemptsFile, null, 2)}\n`;
+      try {
+        if (blob === undefined && !(await this.branchExists(STATE_BRANCH))) return await this.createStateBranch(text);
+        await this.client.request("PUT", `${this.base}/contents/${ATTEMPTS_PATH}`, {
+          body: { message: STATE_MESSAGE, content: Buffer.from(text).toString("base64"), branch: STATE_BRANCH, ...(blob !== undefined ? { sha: blob } : {}) },
+          idempotent: true,
+        });
+        return;
+      } catch (e) {
+        if (tries >= 3 || !(e instanceof GitHubApiError && (e.status === 409 || e.status === 422))) throw e;
+      }
+    }
+  }
+
+  /** A branch with no history of its own and only the attempts file, so no workflow runs for it. */
+  private async createStateBranch(text: string): Promise<void> {
+    const post = async (path: string, body: unknown) => (await this.client.request<{ sha: string }>("POST", `${this.base}/git/${path}`, { body, idempotent: true })).data;
+    const tree = await post("trees", { tree: [{ path: ATTEMPTS_PATH, mode: "100644", type: "blob", content: text }] });
+    const commit = await post("commits", { message: STATE_MESSAGE, tree: tree.sha, parents: [] });
+    await post("refs", { ref: `refs/heads/${STATE_BRANCH}`, sha: commit.sha });
   }
 
   async getDefaultBranch(): Promise<string> {

@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Value } from "typebox/value";
 import { BOT_LABEL } from "./core/planner.ts";
-import { canonicalId, ImagesConfig, type Mode, MODES, schemaErrors, SEVERITIES, type Severity } from "./core/schemas.ts";
+import { canonicalId, ImagesConfig, type Mode, MODES, schemaErrors, SEVERITIES, type Severity, type Tracker, TRACKERS } from "./core/schemas.ts";
 
 /** The vuln-bot install root (the directory holding package.json and node_modules). */
 export const ACTION_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -34,6 +34,7 @@ export const OPTIONS = {
   mode: { type: "string" },
   severity: { type: "string" },
   ids: { type: "string" },
+  retry: { type: "string" },
   repo: { type: "string" },
   "on-default-branch": { type: "string" },
   sha: { type: "string" },
@@ -57,6 +58,7 @@ export const OPTIONS_USAGE = `Options (empty values count as unset):
   --severity low|medium|high|critical
                                   lowest severity that gets an issue; default high
   --ids ID[,ID…]                  limit the run to these vulnerability IDs
+  --retry true|false              try the --ids again whatever their last attempt was (plan, alerts tracker)
   --repo owner/name               the repository (default GITHUB_REPOSITORY)
   --on-default-branch true|false  false forces dry-run (plan)
   --sha SHA                       the scanned commit
@@ -76,6 +78,8 @@ export interface Options {
   mode: Mode;
   severity: Severity;
   ids?: string[];
+  /** Ignore the last attempt of `ids` (T-8). */
+  retry: boolean;
   repo?: string;
   onDefaultBranch: boolean;
   sha?: string;
@@ -111,7 +115,7 @@ export function parseOptions(argv: readonly string[], env: NodeJS.ProcessEnv = p
   if (!MODES.includes(mode)) throw new UsageError(`--mode must be one of ${MODES.join(", ")}: ${raw.mode}`);
   const severity = (raw.severity ?? "high").toLowerCase() as Severity;
   if (!SEVERITIES.includes(severity)) throw new UsageError(`--severity must be one of ${SEVERITIES.join(", ")}: ${raw.severity}`);
-  const opts: Options = { mode, severity, onDefaultBranch: true, checkout: raw.checkout ?? process.cwd() };
+  const opts: Options = { mode, severity, retry: false, onDefaultBranch: true, checkout: raw.checkout ?? process.cwd() };
   if (raw.ids !== undefined) {
     const ids = raw.ids
       .split(/[,\s]+/)
@@ -119,6 +123,11 @@ export function parseOptions(argv: readonly string[], env: NodeJS.ProcessEnv = p
       .filter((s) => s !== "");
     for (const id of ids) if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/.test(id)) throw new UsageError(`--ids: invalid ID ${JSON.stringify(id)}`);
     if (ids.length > 0) opts.ids = [...new Set(ids.map(canonicalId))];
+  }
+  if (raw.retry !== undefined) {
+    if (!["true", "false"].includes(raw.retry)) throw new UsageError(`--retry must be true or false: ${raw.retry}`);
+    opts.retry = raw.retry === "true";
+    if (opts.retry && opts.ids === undefined) throw new UsageError("--retry needs --ids, the IDs to try again");
   }
   const repo = raw.repo ?? env.GITHUB_REPOSITORY;
   if (repo !== undefined && repo !== "") {
@@ -168,6 +177,8 @@ export interface Settings {
   reviewers: string[];
   /** Labels for the issues vuln-bot opens, next to its own (S-2). */
   issueLabels: string[];
+  /** Issues, or code scanning alerts (T-1). */
+  tracker: Tracker;
   /** Read the repository's open Dependabot alerts next to the Mend report (S-3). */
   dependabot: boolean;
   limits: { sessionMinutes: number; idleMinutes: number };
@@ -182,7 +193,7 @@ export interface AgentConfig {
   fixer: AcpAgentConfig;
 }
 
-export const DEFAULT_SETTINGS: Settings = { fixer: "bob", commitPrefix: "chore(deps):", reviewers: [], issueLabels: [], dependabot: false, limits: { sessionMinutes: 45, idleMinutes: 20 } };
+export const DEFAULT_SETTINGS: Settings = { fixer: "bob", commitPrefix: "chore(deps):", reviewers: [], issueLabels: [], tracker: "issues", dependabot: false, limits: { sessionMinutes: 45, idleMinutes: 20 } };
 
 const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -289,6 +300,10 @@ function validSettings(v: Record<string, unknown>): Settings {
     const valid = (l: unknown): l is string => typeof l === "string" && l.trim() === l && l !== "" && l.length <= 50 && !/[\r\n,]/.test(l) && !l.toLowerCase().startsWith(BOT_LABEL);
     if (!Array.isArray(v.issueLabels) || v.issueLabels.length > 10 || !v.issueLabels.every(valid)) throw new UsageError(`vulnBot.issueLabels must be a list of at most 10 label names, none starting with ${BOT_LABEL}`);
     s.issueLabels = [...new Set(v.issueLabels)];
+  }
+  if (v.tracker !== undefined) {
+    if (!TRACKERS.includes(v.tracker as Tracker)) throw new UsageError(`vulnBot.tracker must be one of ${TRACKERS.join(", ")}`);
+    s.tracker = v.tracker as Tracker;
   }
   if (v.dependabot !== undefined) {
     if (typeof v.dependabot !== "boolean") throw new UsageError("vulnBot.dependabot must be true or false");

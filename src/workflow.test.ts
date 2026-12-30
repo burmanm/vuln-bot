@@ -59,6 +59,8 @@ test("triggers: a nightly schedule and a manual dispatch with mode and ids", () 
   assert.deepEqual(inputs.mode, { description: inputs.mode!.description, type: "choice", options: ["dry-run", "issues", "full"], default: "dry-run" });
   assert.equal(inputs.ids?.type, "string");
   assert.equal(inputs.ids?.required, false);
+  assert.equal(inputs.retry?.type, "boolean");
+  assert.equal(inputs.retry?.default, false);
 });
 
 test("workflow level: no permissions, one concurrency group that does not cancel", () => {
@@ -128,6 +130,7 @@ test("the plan step gets every input; outputs come from the plan step and the SH
     token: "${{ github.token }}",
     mode: "${{ inputs.mode || vars.VULN_BOT_MODE || 'dry-run' }}",
     ids: "${{ inputs.ids }}",
+    retry: "${{ inputs.retry }}",
     severity: "${{ vars.VULN_BOT_SEVERITY || 'high' }}",
     "agent-dir": "${{ vars.VULN_BOT_AGENT_DIR }}",
     report: "${{ runner.temp }}/vuln-bot/mend-results.json",
@@ -176,7 +179,7 @@ test("the action: the token only as VULN_BOT_TOKEN, inputs never inside the scri
   for (const s of action.runs.steps) assert.ok(!(s.run ?? "").includes("${{"), `${s.name}: no expression in a script`);
   assert.ok(!(run.run ?? "").includes("VULN_BOT_TOKEN"), "the token is not an argument");
   assert.match(action.runs.steps.find((s) => s.name === "Install vuln-bot")!.run ?? "", /^npm ci --ignore-scripts/);
-  for (const input of ["stage", "token", "mode", "ids", "severity", "agent-dir", "report", "images", "plan", "fix-dir", "sha", "on-default-branch", "deadline", "app-slug"]) assert.ok(input in action.inputs, input);
+  for (const input of ["stage", "token", "mode", "ids", "retry", "severity", "agent-dir", "report", "images", "plan", "fix-dir", "sha", "on-default-branch", "deadline", "app-slug"]) assert.ok(input in action.inputs, input);
   assert.deepEqual(Object.keys(action.outputs).sort(), ["has-fix-work", "ids", "mode"]);
   assert.equal(action.runs.steps[0]!.with?.["node-version"], 22);
 });

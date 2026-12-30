@@ -27,7 +27,7 @@ const finding: Finding = {
 function setup(o: { scenario?: string; files?: Record<string, string>; env?: Record<string, string>; deadline?: number; headOverride?: string; settings?: unknown; findings?: Finding[] } = {}) {
   const repo = makeRepo(o.files ?? { "build.gradle": "plugins {}\n", "gradle.properties": "guavaVersion=33.4.8-jre\n" });
   const work = mkdtempSync(join(tmpdir(), "vuln-bot-fix-"));
-  const plan: Plan = { run: "9-1", mode: "full", scanSha: o.headOverride ?? repo.sha, fix: { ids: (o.findings ?? [finding]).map((f) => f.id), findings: o.findings ?? [finding] }, issueNumbers: { "CVE-1": 3 }, retryLabelSeen: [] };
+  const plan: Plan = { run: "9-1", mode: "full", scanSha: o.headOverride ?? repo.sha, tracker: "issues", fix: { ids: (o.findings ?? [finding]).map((f) => f.id), findings: o.findings ?? [finding] }, issueNumbers: { "CVE-1": 3 }, retryLabelSeen: [] };
   writeFileSync(join(work, "plan.json"), JSON.stringify(plan));
   const agentDir = join(work, "agent");
   writeFiles(agentDir, {

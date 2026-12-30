@@ -78,6 +78,7 @@ describe("through the launcher", { timeout: 120_000 }, () => {
       run: "1-1",
       mode: "full",
       scanSha: repo.sha,
+      tracker: "issues",
       fix: { ids: ["CVE-1"], findings: [{ id: "CVE-1", severity: "high", score: 7, url: "", description: "", published: "", libraries: [], fix: { available: true, text: "a:b:2", url: "" } }] },
       issueNumbers: { "CVE-1": 1 },
       retryLabelSeen: [],

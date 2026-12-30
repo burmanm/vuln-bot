@@ -23,6 +23,10 @@
  * that ID, as re-read from GitHub: plan.json is a file, and the PR's
  * `Fixes #N` lines must not close anything else.
  *
+ * With the `alerts` tracker (T-1) no issue is read or written: open bot PRs
+ * are found by their branch (T-7), the PR body links the alerts, and the
+ * attempts go into `attempts.json` on the branch `vuln-bot-state` (T-6).
+ *
  * It imports nothing from src/sources/ or src/ecosystems/ (G-8).
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -33,13 +37,16 @@ import { type Options, readAgentConfig } from "../config.ts";
 import { branchName, decodeIssueMarker, decodePrMarker, fixTextKey } from "../core/markers.ts";
 import { issueId } from "../core/planner.ts";
 import { type IssueStatus, prBody, RETRY_LABEL, stateComment, type SummaryRow, updatedIssueBody } from "../core/render.ts";
-import { type AttemptOutcome, canonicalId, type Finding, FixResult, type FixResultEntry, type IssueMarker, isImageId, Plan, schemaErrors, Session } from "../core/schemas.ts";
+import { type Attempt, type AttemptOutcome, canonicalId, type Finding, FixResult, type FixResultEntry, type IssueMarker, isImageId, Plan, schemaErrors, Session } from "../core/schemas.ts";
 import { clientFromEnv } from "../github/client.ts";
-import { Repo, type RepoIssue } from "../github/repo.ts";
+import { ATTEMPTS_PATH, type LinkedPr, Repo, type RepoIssue, STATE_BRANCH } from "../github/repo.ts";
 import { appendSummary, writeRecord } from "../record.ts";
-import { errorText, runIdOf, type StageContext } from "./context.ts";
+import { errorText, repoUrlOf, runIdOf, type StageContext } from "./context.ts";
 import { FIX_FILES } from "./fix-files.ts";
 import { applyPatch, checkPatch, git } from "./patch.ts";
+
+/** Longest reason kept with an attempt; the run record has all of it. */
+const MAX_NOTE = 1000;
 
 export const PR_LABELS = ["vuln-bot", "dependencies", "security"];
 
@@ -153,11 +160,12 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
   const run = runIdOf(env);
   const record: Record<string, unknown> = { job: "publish", run, mode, ids: o.ids ?? [], sha: o.sha, startedAt: new Date(now()).toISOString() };
   const rows: SummaryRow[] = [];
+  let tracker: Plan["tracker"] = "issues";
   const finish = (code: number, message?: string, extra?: string) => {
     record.finishedAt = new Date(now()).toISOString();
     record.exitCode = code;
     writeRecord(runsDir, "publish", record, env);
-    appendSummary({ title: `vuln-bot publish (${mode})`, ...(message !== undefined ? { message } : {}), rows }, env);
+    appendSummary({ title: `vuln-bot publish (${mode})`, ...(message !== undefined ? { message } : {}), rows, tracker }, env);
     if (extra !== undefined && env.GITHUB_STEP_SUMMARY) appendSummary({ title: "The PR body vuln-bot would open (dry-run)", message: extra, rows: [] }, env);
     return code;
   };
@@ -165,6 +173,8 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
   if (mode === "issues") return finish(0, "Nothing to publish in issues mode.");
   const plan = JSON.parse(readFileSync(o.plan, "utf8")) as unknown;
   if (!Value.Check(Plan, plan)) throw new Error(`plan.json does not match its schema: ${schemaErrors(Plan, plan)}`);
+  tracker = plan.tracker;
+  record.tracker = tracker;
   const ids = (o.ids ?? []).map(canonicalId).filter((id) => plan.fix.ids.includes(id));
   if (ids.length === 0) return finish(0, "No fix work.");
   if (plan.scanSha !== o.sha) throw new Error(`plan.json is for ${plan.scanSha}, not the scanned commit ${o.sha}`);
@@ -180,16 +190,21 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
   const results: FixResultEntry[] = outcomes.flatMap((x) => (x.entry !== undefined ? [x.entry] : []));
 
   const repo = new Repo(clientFromEnv(env, { ...(ctx.fetch ? { fetch: ctx.fetch } : {}), log: (l) => io.stderr(`${l}\n`) }), o.repo);
-  const issues = await repo.listBotIssues();
+  const withAlerts = plan.tracker === "alerts";
+  const issues = withAlerts ? [] : await repo.listBotIssues();
+  const botPrs = withAlerts ? await repo.listBotPulls() : issues.flatMap((i) => i.botPrs);
+  const alertNumbers = plan.alertNumbers ?? {};
+  const alertUrls = withAlerts ? Object.fromEntries(Object.entries(alertNumbers).map(([id, n]) => [canonicalId(id), `${repoUrlOf(env, o.repo!)}/security/code-scanning/${n}`])) : undefined;
   const issueOf = verifiedIssues(issues, plan.issueNumbers);
   const issueNumbers = Object.fromEntries([...issueOf].map(([id, i]) => [id, i.number]));
   const dropped = Object.keys(plan.issueNumbers).filter((id) => !issueOf.has(id));
   if (dropped.length > 0) record.droppedIssueNumbers = dropped;
 
   const markerOf = (prIds: string[]) => ({ v: 1 as const, ids: [...prIds].sort(), scanSha: o.sha!, run });
+  const bodyOf = () => prBody(results, [...findings.values()], issueNumbers, markerOf(fixedIds), alertUrls);
   if (mode === "dry-run") {
-    for (const x of outcomes) rows.push(row(x, findings.get(x.id), issueNumbers[x.id], x.outcome === "none" ? "nothing recorded" : `would record ${x.outcome}`));
-    const body = fixedIds.length > 0 ? prBody(results, [...findings.values()], issueNumbers, markerOf(fixedIds)) : undefined;
+    for (const x of outcomes) rows.push(row(x, findings.get(x.id), (withAlerts ? alertNumbers : issueNumbers)[x.id], x.outcome === "none" ? "nothing recorded" : `would record ${x.outcome}`));
+    const body = fixedIds.length > 0 ? bodyOf() : undefined;
     record.prBody = body ?? null;
     return finish(0, `dry-run: nothing was written to GitHub.${fixedIds.length > 0 ? ` A PR would fix ${fixedIds.join(", ")} on ${branchName(fixedIds, env.GITHUB_RUN_ID ?? "local")}.` : ""}`, body);
   }
@@ -201,14 +216,14 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
   if (fixedIds.length > 0) {
     const branch = branchName(fixedIds, env.GITHUB_RUN_ID ?? "local");
     record.branch = branch;
-    const adopted = adoptable(issues, fixedIds) ?? (await repo.findOpenPr(branch))?.number;
+    const adopted = adoptable(botPrs, fixedIds) ?? (await repo.findOpenPr(branch))?.number;
     if (adopted !== undefined) {
       pr = adopted;
       record.adoptedPr = adopted;
       io.stderr(`vuln-bot: PR #${adopted} already covers ${fixedIds.join(", ")}; adopting it\n`);
     } else {
       try {
-        pr = await openPr({ repo, o, env, branch, fixedIds, settings, patch: fix!.patch, body: prBody(results, [...findings.values()], issueNumbers, markerOf(fixedIds)) });
+        pr = await openPr({ repo, o, env, branch, fixedIds, settings, patch: fix!.patch, body: bodyOf() });
         record.pr = pr;
         try {
           await repo.ensureLabels(PR_LABELS);
@@ -222,7 +237,7 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
           // Recorded as refused, so the next runs do not start bob again for it; the job fails,
           // because a person has to remove the cause (a conflicting ref, a branch rule) and add the retry label.
           for (const x of outcomes) if (x.outcome !== "none") Object.assign(x, { outcome: "refused", reason: `push rejected: ${e.message}` });
-          failures.push(`pushing ${branch}: ${e.message}. Remove the cause, then add the label ${RETRY_LABEL} to the issues of ${fixedIds.join(", ")}`);
+          failures.push(`pushing ${branch}: ${e.message}. Remove the cause, then ${withAlerts ? "run the workflow by hand with retry on and these ids:" : `add the label ${RETRY_LABEL} to the issues of`} ${fixedIds.join(", ")}`);
         } else {
           failures.push(`opening the PR: ${errorText(e)}`);
           for (const x of outcomes) if (x.outcome === "pr-opened") Object.assign(x, { outcome: "none", reason: `the PR could not be opened (${errorText(e)}); tried again next run` });
@@ -231,9 +246,40 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
     }
   }
 
-  // Record the attempts, re-reading each issue just before writing it.
+  // Record the attempts: in one commit with alerts, else on each issue, re-read just before writing it.
   const recorded: string[] = [];
-  for (const x of outcomes) {
+  if (withAlerts) {
+    const update: Record<string, Attempt> = {};
+    for (const x of outcomes) {
+      const f = findings.get(x.id);
+      if (x.outcome === "none" || f === undefined) continue;
+      const opened = x.outcome === "pr-opened";
+      update[x.id] = {
+        outcome: x.outcome,
+        fixText: fixTextKey(f.fix.text),
+        ...(opened && pr !== undefined ? { pr } : {}),
+        run,
+        at: new Date(now()).toISOString(),
+        ...(opened ? {} : { note: (x.outcome === "not-fixed" && x.entry !== undefined ? x.entry.note : x.reason).slice(0, MAX_NOTE) }),
+      };
+    }
+    let failed: string | undefined;
+    if (Object.keys(update).length > 0) {
+      try {
+        await repo.recordAttempts(update);
+        recorded.push(...Object.keys(update));
+      } catch (e) {
+        failed = errorText(e);
+        failures.push(`recording the attempts in ${ATTEMPTS_PATH} on ${STATE_BRANCH}: ${failed}`);
+      }
+    }
+    for (const x of outcomes) {
+      const known = Object.hasOwn(update, x.id);
+      const at = known && x.outcome === "pr-opened" && pr !== undefined ? ` (PR #${pr})` : "";
+      rows.push(row(x, findings.get(x.id), alertNumbers[x.id], !known ? "nothing recorded" : failed !== undefined ? `failed to record: ${failed}` : `recorded ${x.outcome}${at}`));
+    }
+  }
+  for (const x of withAlerts ? [] : outcomes) {
     const issue = issueOf.get(x.id);
     const f = findings.get(x.id);
     if (x.outcome === "none" || issue === undefined || f === undefined) {
@@ -290,16 +336,12 @@ function verifiedIssues(issues: readonly RepoIssue[], numbers: Readonly<Record<s
 }
 
 /** An open bot PR whose marker names exactly the fixed IDs. */
-function adoptable(issues: readonly RepoIssue[], fixedIds: readonly string[]): number | undefined {
+function adoptable(prs: readonly LinkedPr[], fixedIds: readonly string[]): number | undefined {
   const want = [...fixedIds].sort().join("\n");
-  for (const issue of issues) {
-    for (const p of issue.botPrs) {
-      if (p.state !== "OPEN") continue;
-      const m = decodePrMarker(p.body);
-      if (m !== undefined && [...m.ids].map(canonicalId).sort().join("\n") === want) return p.number;
-    }
-  }
-  return undefined;
+  return prs.find((p) => {
+    const m = p.state === "OPEN" ? decodePrMarker(p.body) : undefined;
+    return m !== undefined && [...m.ids].map(canonicalId).sort().join("\n") === want;
+  })?.number;
 }
 
 class PushRejected extends Error {}

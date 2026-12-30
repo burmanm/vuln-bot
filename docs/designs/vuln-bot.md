@@ -3,7 +3,8 @@
 *   **Author:** Michael Burman
 *   **Status:** Proposed (revised after Goldfish review). Amended 2026-12-17
     with image findings (I-1 to I-14), and on 2026-12-29 with Dependabot
-    alerts and two settings (S-1 to S-4).
+    alerts and two settings (S-1 to S-4), and on 2026-12-30 with code scanning
+    alerts as a tracker (T-1 to T-8).
 *   **Date:** 2026-11-27
 
 --------------------------------------------------------------------------------
@@ -42,6 +43,10 @@ a second finding source: the container images a repository ships, scanned
 with osv-scanner. For those, plain code chooses the new image tag or chart
 version by scanning candidates, and changes a pinned tag itself. The first
 target is `riptano/mission-control`.
+
+The tracker amendment (T-1 to T-8, "Code scanning alerts as the tracker" in
+the Technical Plan) lets a repository track its findings as code scanning
+alerts in GitHub's Security tab instead of issues. Issues stay the default.
 
 ### Terms
 
@@ -289,6 +294,14 @@ For the image amendment:
 | S-2 | `vulnBot.issueLabels` go on the issues vuln-bot opens, not on existing issues or on PRs. | user, 2026-12-29 |
 | S-3 | The open Dependabot alerts are an optional third finding source, `vulnBot.dependabot`. They are merged with Mend's findings by ID. If they cannot be read, the scan is unusable (as I-1). | user, 2026-12-29 |
 | S-4 | An ID with an alert under `.github/` gets an issue that names the fixed version, but is never fix work, because no patch may touch that directory. | source amendment |
+| T-1 | `vulnBot.tracker` is `issues` (default) or `alerts`. With `alerts`, findings are code scanning alerts and vuln-bot opens no issues. It needs GitHub Code Security (Advanced Security) in a private repository. | user, 2026-12-30 |
+| T-2 | Every run that is not a dry run uploads the full list of findings at or above the threshold, as one SARIF analysis of the default branch. GitHub opens and closes the alerts from it. `--ids` limits fix work only, because a partial list would close every other alert. | tracker amendment |
+| T-3 | An alert's identity is its ID alone: the rule ID, a fixed path and the fingerprint are made from it. Mend's build files are never the path, because they differ between scans of one commit. | tracker amendment |
+| T-4 | With `alerts` and `vulnBot.dependabot`, an ID that has an open Dependabot alert is left to Dependabot: no code scanning alert and no fix work. Dependabot security updates open its PR. Amends S-3 and S-4 for this tracker. | user, 2026-12-30 |
+| T-5 | A dismissed alert is a "won't fix": it stays in the upload, but is not fix work until someone reopens it. Amends U-4 for this tracker. | tracker amendment |
+| T-6 | Attempts are kept in `attempts.json` on the branch `vuln-bot-state`, which only the publish job writes. `declined` and `not-fixed-after-merge` are not stored: the plan stage reads them from the state of the PR. | tracker amendment |
+| T-7 | Bot PRs are the open PRs from `vuln-bot/` branches of the repository itself, and the PRs that `attempts.json` names. Their PR marker says which IDs they cover. | tracker amendment |
+| T-8 | The retry label becomes a manual run with `ids` and `retry`. Amends U-19 and R-2 for this tracker. | tracker amendment |
 
 ## Risks & Mitigations
 
@@ -308,6 +321,9 @@ For the image amendment:
 | A chart bump changes images other than the scanned one (for example a gateway's nginx). | It could bring new IDs. | The next night's scan reports them as new issues. | Accepted. |
 | One failed pull (registry outage, Docker Hub rate limit) makes the whole scan unusable. | A night with no issue changes and no fixes. | Registry logins in the `REPOSITORY` step. The run fails visibly, and the next night tries again (R-3). | Accepted. A partial scan would close issues wrongly (G-2). |
 | The scan-plan job pulls images with the repository's registry credentials, and runs `helm template` on the checkout. | Code in the default branch could read those credentials. | It already runs Gradle and the Mend CLI with the Mend secrets. The default branch is reviewed code. | Accepted. |
+| GitHub's processing of vuln-bot's SARIF is tested only against a fake. | Alerts could look wrong, or be matched differently between uploads. | The plan stage waits for GitHub's verdict on the upload and fails when it is rejected. The first `issues` run in a repository is checked by hand, twice (docs/installing.md). | To verify on the first upload. |
+| Dependabot cannot make the update for an ID left to it (T-4), or names no patched version while Mend does. | The ID stays open with no PR. | The Dependabot alert shows the error, and the job summary lists every ID left to Dependabot. | Accepted. |
+| The branch `vuln-bot-state` is deleted, or an attempt could not be written to it. | Blocked IDs are tried again once. | A failed write fails the publish job. Open PRs are found without the branch (T-7). | Accepted. |
 
 ## Critical User Journeys (CUJs)
 
@@ -1034,6 +1050,65 @@ Mend's, before the image findings are added:
 This does not reopen Alternative B: Mend stays the compliance list, and
 vuln-bot, not Dependabot, makes the change.
 
+### Code scanning alerts as the tracker (amendment, T-1 to T-8)
+
+With `vulnBot.tracker` set to `alerts`, the Security tab replaces issues. The
+scan, the fix stage and the publish checks do not change.
+
+**Why.** The first dry run in `riptano/mission-control` would have opened 23
+issues, 17 of them with no fix vuln-bot can make, and that repository puts
+every new issue on a project board. Five of the 23 already had a Dependabot
+alert. `riptano/cassandra-sidecar` has no Advanced Security, so issues stay.
+
+**Who tracks what:**
+
+| Finding | Tracked by | PR from |
+| --- | --- | --- |
+| An ID with an open Dependabot alert (T-4) | That alert | Dependabot security updates |
+| Any other ID that Mend reports | One code scanning alert | vuln-bot |
+| A shipped image version (I-3) | One code scanning alert | vuln-bot |
+
+GitHub's link from a Dependabot alert to its PR is made only by Dependabot
+itself: the API can read it, but not set it. That is why those PRs are left to
+Dependabot. When its alert closes and Mend still reports the ID, vuln-bot
+takes the ID over in the next run.
+
+**The plan stage** (`src/core/alert-planner.ts`, `src/stages/plan-alerts.ts`):
+
+1.  Reads `attempts.json`, the bot PRs (T-7) and the dismissed alerts.
+2.  Plans. An ID is fix work when it has a fix, its alert is not dismissed, no
+    open bot PR covers it, and its last attempt does not block it (U-11).
+3.  Writes the SARIF file next to the run record, in every mode.
+4.  Unless the mode is `dry-run`, uploads it for the default branch, and waits
+    up to a minute for GitHub to process it. A rejected upload fails the run.
+5.  Reads the alert numbers, for the links in the PR body.
+
+**The last attempt** of an ID is the newer of two:
+
+*   its entry in `attempts.json`;
+*   its latest bot PR, when that is closed: `not-fixed-after-merge` when it was
+    merged, else `declined`. The fix text is the one recorded for that PR. If
+    none was recorded, the ID waits for a retry run.
+
+**The SARIF file** (`src/core/sarif.ts`) is one run of the tool `vuln-bot` in
+the category `vuln-bot`:
+
+*   one rule and one result per ID, with the ID as the rule ID;
+*   the path is `dependencies` for libraries and the image repository for
+    images, and `primaryLocationLineHash` is a digest of the ID (T-3);
+*   `security-severity` is the score, moved into the range GitHub gives the
+    finding's severity, so that GitHub shows the severity the threshold used;
+*   the rule's help is the status block of an issue, with a link to the open
+    PR and the last attempt. It is written again every night.
+
+**The publish stage** opens the PR as before, but its table links the alerts
+and it has no `Fixes #N` lines. An alert closes when the next nightly upload
+no longer has its ID, so a merge alone closes nothing. The attempts of a run
+are written to `attempts.json` in one commit through GitHub's API.
+
+**Tokens.** The scan-plan job needs `security-events: write` in place of
+`issues: write`. The publish job's token needs nothing new.
+
 ### Image findings (amendment, I-1 to I-14)
 
 #### What the prototype changed
@@ -1605,6 +1680,23 @@ moved after that is caught by the next night's scan (CUJ 3).
     whose merge does not close anything.
 *   **Reason for Rejection**: I-10 for now. Revisit if IDs that are only
     partly fixable turn out to be common.
+
+#### Alternative Y: Make every finding a Dependabot alert
+
+*   **Pros**: One list, and GitHub links the PRs to the alerts.
+*   **Cons**: The API can list, dismiss and assign Dependabot alerts, but not
+    create them or set their PR.
+*   **Reason for Rejection**: Not possible (T-4 uses Dependabot where it has an
+    alert).
+
+#### Alternative Z: Keep attempts in the alert, or in one state issue
+
+*   **Pros**: No extra branch.
+*   **Cons**: An alert has no field vuln-bot can write apart from its own
+    upload, and only the publish job knows how an attempt ended. A state issue
+    can be edited or closed by anyone who triages issues.
+*   **Reason for Rejection**: The publish job already holds `contents: write`,
+    and a commit per run keeps the history (T-6).
 
 ### Design choices
 

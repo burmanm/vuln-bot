@@ -4,6 +4,7 @@ import { encodeIssueMarker } from "../core/markers.ts";
 import { GitHubApiError, GitHubClient } from "./client.ts";
 import { FakeGitHub } from "./fake.ts";
 import { Repo } from "./repo.ts";
+import type { Attempt } from "../core/schemas.ts";
 
 function setup() {
   const gh = new FakeGitHub();
@@ -103,5 +104,62 @@ describe("writes and their probes", () => {
     assert.equal(await repo.getDefaultBranch(), "main");
     assert.equal(await repo.getBotUserId("vuln-bot-app"), 4242);
     await assert.rejects(repo.getBotUserId("bad slug"), /invalid App slug/);
+  });
+});
+
+describe("the alerts tracker's operations", () => {
+  const attempt = (over: Partial<Attempt> = {}): Attempt => ({ outcome: "not-fixed", fixText: "x", run: "1-1", at: "t", ...over });
+
+  test("bot PRs: open ones by branch, never a fork's, and recorded ones in any state", async () => {
+    const { gh, repo } = setup();
+    const open = gh.addPull({ head: "vuln-bot/a-1", body: "" });
+    gh.addPull({ head: "vuln-bot/b-1", body: "", fork: "someone/r" });
+    gh.addPull({ head: "feature", body: "" });
+    const merged = gh.addPull({ head: "vuln-bot/c-1", body: "", state: "closed", merged: true, mergeable: "UNKNOWN" });
+    const closed = gh.addPull({ head: "vuln-bot/d-1", body: "", state: "closed" });
+    assert.deepEqual((await repo.listBotPulls()).map((p) => p.number), [open.number]);
+    assert.deepEqual((await repo.listBotPulls([merged.number, closed.number, open.number])).map((p) => [p.number, p.state]), [[closed.number, "CLOSED"], [merged.number, "MERGED"], [open.number, "OPEN"]]);
+  });
+
+  test("no analysis yet reads as no alerts; no Advanced Security is an error", async () => {
+    const { gh, repo } = setup();
+    assert.deepEqual(await repo.listScanningAlerts("vuln-bot", "dismissed"), []);
+    gh.faults.push({ method: "GET", path: /code-scanning\/alerts$/, status: 403, body: { message: "Advanced Security must be enabled" } });
+    await assert.rejects(repo.listScanningAlerts("vuln-bot", "dismissed"), /Advanced Security/);
+  });
+
+  test("attempts: none, then a new branch, then merged into the file", async () => {
+    const { gh, repo } = setup();
+    assert.deepEqual(await repo.readAttempts(), {});
+    await repo.recordAttempts({ "CVE-1": attempt() });
+    assert.deepEqual(await repo.readAttempts(), { "CVE-1": attempt() });
+    await repo.recordAttempts({ "CVE-2": attempt({ note: "é".repeat(200) }) });
+    await repo.recordAttempts({ "CVE-1": attempt({ outcome: "refused" }) });
+    assert.deepEqual(await repo.readAttempts(), { "CVE-1": attempt({ outcome: "refused" }), "CVE-2": attempt({ note: "é".repeat(200) }) });
+    assert.equal(gh.requests.filter((r) => r.path.endsWith("/git/refs")).length, 1);
+  });
+
+  test("attempts: a write in between is kept", async () => {
+    const { gh, repo } = setup();
+    await repo.recordAttempts({ "CVE-1": attempt() });
+    let raced = false;
+    gh.onRequest = (r) => {
+      if (r.method !== "PUT" || raced) return;
+      raced = true;
+      gh.files.set("vuln-bot-state:attempts.json", JSON.stringify({ v: 1, attempts: { "CVE-9": attempt() } }));
+    };
+    await repo.recordAttempts({ "CVE-2": attempt() });
+    assert.deepEqual(Object.keys(await repo.readAttempts()), ["CVE-2", "CVE-9"]);
+  });
+
+  test("attempts: a damaged file is an error, not an empty one", async () => {
+    const { gh, repo } = setup();
+    gh.branches.add("vuln-bot-state");
+    for (const bad of ["{", "[]", JSON.stringify({ v: 2, attempts: {} })]) {
+      gh.files.set("vuln-bot-state:attempts.json", bad);
+      await assert.rejects(repo.readAttempts(), /attempts\.json on vuln-bot-state/);
+      await assert.rejects(repo.recordAttempts({ "CVE-1": attempt() }), /attempts\.json on vuln-bot-state/);
+      assert.equal(gh.files.get("vuln-bot-state:attempts.json"), bad);
+    }
   });
 });

@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { assertInertWithTables, assertNoCommandLines, ATTACKS, liveRefs, REFERENCE_ATTACKS } from "./markdown-testing.ts";
 import { decodeIssueMarker, decodePrMarker, issueTitle } from "./markers.ts";
-import { issueBody, jobSummary, prBody, stateComment, statusBlock, updatedIssueBody } from "./render.ts";
+import { alertHelp, issueBody, jobSummary, prBody, stateComment, statusBlock, updatedIssueBody } from "./render.ts";
 import type { Finding, FixResultEntry, IssueMarker, PrMarker } from "./schemas.ts";
 
 const MARKER: IssueMarker = { v: 1, id: "CVE-1" };
 const PR_MARKER: PrMarker = { v: 1, ids: ["CVE-1", "CVE-2"], scanSha: "c".repeat(40), run: "5-1" };
+const ALERT = { prBase: "https://github.test/o/r/pull/" };
+/** The one live link of a PR body with alerts; its sink takes out exactly this text. */
+const ALERT_URL = "https://github.test/o/r/security/code-scanning/4";
 const RUN_URL = "https://github.test/o/r/actions/runs/5";
 
 function finding(over: Partial<Finding> = {}): Finding {
@@ -38,6 +41,9 @@ const SINKS: Record<string, { render: (s: string) => string; marker: "issue" | "
   "PR body, note of a not-fixed ID": { render: (s) => prBody([result(), result({ id: "CVE-2", status: "not-fixed", note: s })], [finding()], { "CVE-1": 12, "CVE-2": 13 }, PR_MARKER), marker: "pr" },
   "PR body, from and to": { render: (s) => prBody([result({ from: s, to: s })], [finding()], { "CVE-1": 12 }, PR_MARKER), marker: "pr" },
   "PR body, library": { render: (s) => prBody([result()], [finding({ libraries: [{ file: s, sha1: "", dependencyFiles: [] }] })], { "CVE-1": 12 }, PR_MARKER), marker: "pr" },
+  "alert help, description, library and fix": { render: (s) => alertHelp(finding({ description: s, url: s, libraries: [{ file: s, sha1: "", dependencyFiles: [] }], fix: { available: true, text: s, url: s } }), { kind: "fixable" }, ALERT), marker: "none" },
+  "alert help, the agent's note": { render: (s) => alertHelp(finding(), { kind: "attempt", outcome: "not-fixed", retrying: false, note: s }, ALERT), marker: "none" },
+  "PR body with alerts, note": { render: (s) => prBody([result({ note: s })], [finding()], {}, PR_MARKER, { "CVE-1": ALERT_URL }).replace(`[alert](${ALERT_URL})`, "alert"), marker: "pr" },
   "job summary, cells": { render: (s) => jobSummary({ title: "t", rows: [{ id: s, severity: s, action: s, outcome: s, reason: s }] }), marker: "none" },
   "job summary, message": { render: (s) => jobSummary({ title: "t", message: s, rows: [] }), marker: "none" },
 };
@@ -144,4 +150,21 @@ test("the job summary is a table, with PR lists", () => {
   assert.match(s, /^\| CVE-1 \| high \| #3 \| open-issue \| done \| new \|$/m);
   assert.match(s, /conflict with the default branch.*: #41/);
   assert.match(s, /no longer reported.*: #42/);
+});
+
+test("alert text: PRs as links, the retry run instead of the label, no issue references (T-1, T-8)", () => {
+  const open = alertHelp(finding(), { kind: "pr-open", pr: 9 }, ALERT);
+  assert.match(open, /\[PR 9\]\(https:\/\/github\.test\/o\/r\/pull\/9\) is open/);
+  const blocked = alertHelp(finding(), { kind: "attempt", outcome: "declined", pr: 9, retrying: false }, ALERT);
+  assert.match(blocked, /`ids` and `retry` on/);
+  assert.doesNotMatch(blocked, /retry-update|#9/);
+  assert.match(alertHelp(finding(), { kind: "dismissed" }, ALERT), /Reopen the alert/);
+});
+
+test("a PR body with alerts links them and closes nothing", () => {
+  const body = prBody([result()], [finding()], { "CVE-1": 12 }, PR_MARKER, { "CVE-1": "https://github.test/o/r/security/code-scanning/4" });
+  assert.match(body, /\| Alert \|/);
+  assert.match(body, /\[alert\]\(https:\/\/github\.test\/o\/r\/security\/code-scanning\/4\)/);
+  assert.doesNotMatch(body, /Fixes|#12/);
+  assert.match(jobSummary({ title: "t", tracker: "alerts", rows: [{ id: "CVE-1", severity: "high", issue: 4, action: "alert", outcome: "uploaded", reason: "" }] }), /\| Alert \|[\s\S]*\| high \| 4 \|/);
 });

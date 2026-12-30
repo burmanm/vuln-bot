@@ -13,6 +13,8 @@
  *    write is recorded and the stage goes on; it then exits 1, so the fix
  *    and publish jobs do not run and the next night starts again from
  *    GitHub's state (R-3).
+ *    With `vulnBot.tracker` set to `alerts`, plan-alerts.ts uploads the
+ *    findings to code scanning instead, and no issue is read or written (T-1).
  * 4. `plan.json`, the outputs `mode`, `ids` and `has-fix-work`, the record
  *    and the summary are written in every mode.
  */
@@ -21,7 +23,7 @@ import { dirname, join } from "node:path";
 import { type Action, plan, type PlanResult } from "../core/planner.ts";
 import type { SummaryRow } from "../core/render.ts";
 import { type Finding, type Plan, type ScanResult } from "../core/schemas.ts";
-import { type Options, readAgentConfig, type Settings } from "../config.ts";
+import { type Options, readAgentConfig, type Settings, UsageError } from "../config.ts";
 import { clientFromEnv } from "../github/client.ts";
 import { Repo, type RepoIssue } from "../github/repo.ts";
 import { appendSummary, writeOutputs, writeRecord } from "../record.ts";
@@ -30,6 +32,7 @@ import { type ImageTools, imageTools } from "../sources/image-tools.ts";
 import { scanImages } from "../sources/images.ts";
 import { readMend } from "../sources/mend.ts";
 import { errorText, runIdOf, type StageContext } from "./context.ts";
+import { trackWithAlerts } from "./plan-alerts.ts";
 
 export interface ActionResult {
   kind: Action["kind"];
@@ -108,6 +111,8 @@ export async function runPlanStage(o: Options, ctx: StageContext, tools: ImageTo
   const { settings } = readAgentConfig(o.agentDir);
   const imageSeverity = settings.images?.severity ?? o.severity;
   record.imageSeverity = imageSeverity;
+  record.tracker = settings.tracker;
+  if (o.retry && settings.tracker !== "alerts") throw new UsageError("--retry is for the alerts tracker; with issues, add the label vuln-bot/retry-update to the issue");
   const repoName = o.repo;
   let opened: Repo | undefined;
   const openRepo = () => (opened ??= new Repo(clientFromEnv(env, { ...(ctx.fetch ? { fetch: ctx.fetch } : {}), log: (l) => io.stderr(`${l}\n`) }), repoName));
@@ -117,12 +122,39 @@ export async function runPlanStage(o: Options, ctx: StageContext, tools: ImageTo
     record.scan = scan;
     writeOutputs({ mode, ids: "", "has-fix-work": "false" }, env);
     io.stderr(`vuln-bot: the scan is not usable: ${scan.reason}\n`);
-    return finish(1, { title: "vuln-bot plan: the scan is not usable", message: `${scan.reason}. No issue was changed.`, rows: [] });
+    return finish(1, { title: "vuln-bot plan: the scan is not usable", message: `${scan.reason}. No ${settings.tracker === "alerts" ? "alert" : "issue"} was changed.`, rows: [] });
   }
   record.scan = { sha: scan.sha, reportDigest: scan.reportDigest, trees: scan.trees, ids: scan.findings.map((f) => `${f.id} (${f.severity})`) };
   record.findings = scan.findings;
 
   const repo = openRepo();
+  const file = planPath({ ...o, runsDir });
+  const writePlan = (p: Plan) => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(p, null, 2)}\n`);
+    record.plan = p;
+    const has = p.fix.ids.length > 0 && mode !== "issues";
+    writeOutputs({ mode, ids: p.fix.ids.join(","), "has-fix-work": String(has) }, env);
+    return has;
+  };
+
+  if (settings.tracker === "alerts") {
+    const t = await trackWithAlerts({ scan, repo, repoName, mode, severity: o.severity, imageSeverity, retry: o.retry, runsDir, ...(o.ids !== undefined ? { onlyIds: o.ids } : {}) }, ctx, record);
+    const has = writePlan({ run, mode, scanSha: scan.sha, tracker: "alerts", fix: t.plan.fix, issueNumbers: {}, alertNumbers: t.alertNumbers, retryLabelSeen: [] });
+    io.stderr(`vuln-bot: ${scan.findings.length} findings, ${t.plan.tracked.length} tracked, ${t.plan.leftToDependabot.length} left to Dependabot, fix work: ${t.plan.fix.ids.join(", ") || "none"}\n`);
+    const prs = (note: string) => t.plan.notes.flatMap((n) => (n.note === note ? [n.pr] : []));
+    const fixRows = t.plan.fix.findings.map((f) => ({ id: f.id, severity: f.severity, ...(t.alertNumbers[f.id] !== undefined ? { issue: t.alertNumbers[f.id]! } : {}), action: "fix", outcome: has ? "planned" : "skipped", reason: t.plan.fixReasons[f.id] ?? "" }));
+    return finish(t.failure !== undefined ? 1 : 0, {
+      title: `vuln-bot plan (${mode})`,
+      ...(t.failure !== undefined ? { message: `The alerts could not be updated, so this run stops here: ${t.failure}` } : {}),
+      tracker: "alerts",
+      rows: [...t.rows, ...fixRows],
+      conflicting: prs("conflicting"),
+      unknownMergeState: prs("merge-state-unknown"),
+      obsolete: prs("obsolete"),
+    });
+  }
+
   const issues: RepoIssue[] = await repo.listBotIssues();
   const result: PlanResult = plan({
     scan,
@@ -145,17 +177,12 @@ export async function runPlanStage(o: Options, ctx: StageContext, tools: ImageTo
     run,
     mode,
     scanSha: scan.sha,
+    tracker: "issues",
     fix: { ids: fixFindings.map((f) => f.id), findings: fixFindings },
     issueNumbers,
     retryLabelSeen: result.retryLabelSeen,
   };
-  const file = planPath({ ...o, runsDir });
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(planFile, null, 2)}\n`);
-  record.plan = planFile;
-
-  const hasFixWork = planFile.fix.ids.length > 0 && mode !== "issues";
-  writeOutputs({ mode, ids: planFile.fix.ids.join(","), "has-fix-work": String(hasFixWork) }, env);
+  const hasFixWork = writePlan(planFile);
   io.stderr(`vuln-bot: ${scan.findings.length} findings, ${result.actions.length - 1} actions, ${failed.length} failed, fix work: ${planFile.fix.ids.join(", ") || "none"}\n`);
 
   const severities = new Map(scan.findings.map((f) => [f.id, f.severity]));

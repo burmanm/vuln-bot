@@ -70,7 +70,7 @@ describe("reading alerts", () => {
 
   test("findings fit plan.json's schema", () => {
     const findings = mergeFindings([mend()], read(alert(), alert({ number: 3, cve: "CVE-2026-9", manifest: ".github/workflows/x.yaml" })));
-    assert.ok(Value.Check(Plan, { run: "1-1", mode: "full", scanSha: "a".repeat(40), fix: { ids: [], findings }, issueNumbers: {}, retryLabelSeen: [] }));
+    assert.ok(Value.Check(Plan, { run: "1-1", mode: "full", scanSha: "a".repeat(40), tracker: "issues", fix: { ids: [], findings }, issueNumbers: {}, retryLabelSeen: [] }));
   });
 });
 

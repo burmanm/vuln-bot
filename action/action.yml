@@ -25,8 +25,12 @@ inputs:
     description: Comma-separated vulnerability IDs to limit the run to
     required: false
     default: ""
+  retry:
+    description: "true tries the given ids again, whatever their last attempt was (plan, alerts tracker)"
+    required: false
+    default: ""
   severity:
-    description: Lowest severity that gets an issue (plan)
+    description: Lowest severity that gets an issue or alert (plan)
     required: false
     default: ""
   agent-dir:
@@ -121,6 +125,7 @@ runs:
         IN_STAGE: ${{ inputs.stage }}
         IN_MODE: ${{ inputs.mode }}
         IN_IDS: ${{ inputs.ids }}
+        IN_RETRY: ${{ inputs.retry }}
         IN_SEVERITY: ${{ inputs.severity }}
         IN_AGENT_DIR: ${{ inputs.agent-dir }}
         IN_REPORT: ${{ inputs.report }}
@@ -142,6 +147,7 @@ runs:
           --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
           --mode "$IN_MODE" \
           --ids "$IN_IDS" \
+          --retry "$IN_RETRY" \
           --severity "$IN_SEVERITY" \
           --agent-dir "$IN_AGENT_DIR" \
           --report "$IN_REPORT" \

@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "dry-run changes nothing on GitHub; issues changes issues only; full also opens PRs"
+        description: "dry-run changes nothing on GitHub; issues changes issues (or alerts) only; full also opens PRs"
         type: choice
         options: [dry-run, issues, full]
         default: dry-run
@@ -27,6 +27,10 @@ on:
         description: "Limit the run to these vulnerability IDs (comma-separated)"
         type: string
         required: false
+      retry:
+        description: "Alerts tracker: try the given ids again, whatever their last attempt was"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -41,6 +45,8 @@ jobs:
     if: github.event_name != 'schedule' || vars.VULN_BOT_MODE != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # REPOSITORY: with vulnBot.tracker "alerts", security-events: write in place
+    # of issues: write. With vulnBot.dependabot, also vulnerability-alerts: read.
     permissions:
       contents: read
       issues: write
@@ -103,6 +109,7 @@ jobs:
           token: ${{ github.token }}
           mode: ${{ inputs.mode || vars.VULN_BOT_MODE || 'dry-run' }}
           ids: ${{ inputs.ids }}
+          retry: ${{ inputs.retry }}
           severity: ${{ vars.VULN_BOT_SEVERITY || 'high' }}
           agent-dir: ${{ vars.VULN_BOT_AGENT_DIR }}
           report: ${{ runner.temp }}/vuln-bot/mend-results.json

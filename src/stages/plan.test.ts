@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
 import { parseOptions } from "../config.ts";
-import { decodeIssueMarker, encodeIssueMarker } from "../core/markers.ts";
+import { decodeIssueMarker, encodeIssueMarker, encodePrMarker } from "../core/markers.ts";
 import { RETRY_LABEL } from "../core/render.ts";
 import type { Plan } from "../core/schemas.ts";
 import { FakeGitHub } from "../github/fake.ts";
@@ -31,7 +31,7 @@ function setup(extra: string[] = [], report = join(FIXTURES, "mend-small.json"),
   };
   const args = ["--repo", "o/r", "--sha", SHA, "--checkout", CHECKOUT, "--report", report, "--runs-dir", join(work, "runs"), "--run-url", "https://github.test/o/r/actions/runs/555", ...extra];
   const err: string[] = [];
-  const run = () => runPlanStage(parseOptions(args, {}), { env, io: { stdout: () => {}, stderr: (t) => void err.push(t) }, fetch: gh.fetch, now: () => Date.UTC(2026, 10, 27, 2, 23) }, tools);
+  const run = () => runPlanStage(parseOptions(args, {}), { env, io: { stdout: () => {}, stderr: (t) => void err.push(t) }, fetch: gh.fetch, sleep: async () => {}, now: () => Date.UTC(2026, 10, 27, 2, 23) }, tools);
   const outputs = () =>
     Object.fromEntries(
       (existsSync(env.GITHUB_OUTPUT!) ? readFileSync(env.GITHUB_OUTPUT!, "utf8") : "")
@@ -251,5 +251,139 @@ describe("the plan stage with repository settings", () => {
     assert.equal(await s.run(), 0, s.err.join(""));
     assert.ok(!s.gh.issues.some((i) => i.title.includes("IMAGE:")));
     assert.equal(s.record().imageSeverity, "critical");
+  });
+});
+
+describe("the plan stage with the alerts tracker", () => {
+  const GUAVA = "CVE-2026-102554";
+  const JACKSON = "CVE-2026-110879";
+  function withAlerts(vulnBot: Record<string, unknown> = {}, extra: string[] = [], report?: string) {
+    const dir = mkdtempSync(join(tmpdir(), "vuln-bot-plan-alerts-"));
+    writeFiles(dir, { "settings.json": JSON.stringify({ vulnBot: { tracker: "alerts", ...vulnBot } }) });
+    return setup(["--mode", "full", "--agent-dir", dir, ...extra], report);
+  }
+  const alerts = (gh: FakeGitHub) => gh.scanningAlerts.map((a) => `${a.number} ${a.rule} ${a.state}`);
+  const attempts = (gh: FakeGitHub, entries: Record<string, unknown>) => {
+    gh.branches.add("vuln-bot-state");
+    gh.files.set("vuln-bot-state:attempts.json", JSON.stringify({ v: 1, attempts: entries }));
+  };
+
+  test("uploads the findings for the default branch, opens no issue, and plans the fix work", async () => {
+    const s = withAlerts();
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.deepEqual(alerts(s.gh), [`1 ${GUAVA} open`, `2 ${JACKSON} open`]);
+    assert.equal(s.gh.uploads[0]!.ref, "refs/heads/main");
+    assert.equal(s.gh.uploads[0]!.sha, SHA);
+    assert.deepEqual(s.gh.writes().map((r) => r.path), ["/repos/o/r/code-scanning/sarifs"]);
+    assert.ok(!s.gh.requests.some((r) => r.path === "/graphql"));
+    assert.equal(s.plan().tracker, "alerts");
+    assert.deepEqual(s.plan().alertNumbers, { [GUAVA]: 1, [JACKSON]: 2 });
+    assert.deepEqual(s.outputs(), { mode: "full", ids: `${GUAVA},${JACKSON}`, "has-fix-work": "true" });
+    assert.ok(existsSync(join(s.work, "runs", "555-1", "vuln-bot.sarif")));
+
+    // The same scan again: the same alerts.
+    assert.equal(await s.run(), 0);
+    assert.deepEqual(alerts(s.gh), [`1 ${GUAVA} open`, `2 ${JACKSON} open`]);
+  });
+
+  test("dry-run uploads nothing and still writes the SARIF file and the plan", async () => {
+    const s = withAlerts({}, ["--on-default-branch", "false"]);
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.deepEqual(s.gh.writes(), []);
+    assert.deepEqual(s.plan().fix.ids, [GUAVA, JACKSON]);
+    assert.ok(existsSync(join(s.work, "runs", "555-1", "vuln-bot.sarif")));
+  });
+
+  test("T-2: --ids limits the fix work, not the upload", async () => {
+    const s = withAlerts({}, ["--ids", GUAVA]);
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.equal(s.gh.scanningAlerts.length, 2);
+    assert.deepEqual(s.plan().fix.ids, [GUAVA]);
+  });
+
+  test("T-4: an ID with a Dependabot alert is left to Dependabot, also when Mend reports it", async () => {
+    const s = withAlerts({ dependabot: true });
+    s.gh.dependabotAlerts = [alert({ cve: "CVE-2026-1" }), alert({ cve: GUAVA, pkg: "com.google.guava:guava", version: "33.4.8-jre", patched: "33.7.2" })];
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.deepEqual(alerts(s.gh), [`1 ${JACKSON} open`]);
+    assert.deepEqual(s.plan().fix.ids, [JACKSON]);
+    assert.deepEqual(s.record().leftToDependabot, ["CVE-2026-1", GUAVA]);
+    assert.match(readFileSync(s.env.GITHUB_STEP_SUMMARY!, "utf8"), /left to Dependabot/);
+
+    // Dependabot's alert closes, but Mend still reports the ID: vuln-bot takes it over.
+    s.gh.dependabotAlerts = [];
+    assert.equal(await s.run(), 0);
+    assert.deepEqual(s.plan().fix.ids, [GUAVA, JACKSON]);
+  });
+
+  test("T-5: a dismissed alert stays dismissed and is no fix work; reopened, it is", async () => {
+    const s = withAlerts();
+    assert.equal(await s.run(), 0);
+    s.gh.scanningAlerts[0]!.state = "dismissed";
+    assert.equal(await s.run(), 0);
+    assert.deepEqual(alerts(s.gh), [`1 ${GUAVA} dismissed`, `2 ${JACKSON} open`]);
+    assert.deepEqual(s.plan().fix.ids, [JACKSON]);
+    s.gh.scanningAlerts[0]!.state = "open";
+    assert.equal(await s.run(), 0);
+    assert.deepEqual(s.plan().fix.ids, [GUAVA, JACKSON]);
+  });
+
+  test("an open bot PR covers its IDs, and the alert links it", async () => {
+    const s = withAlerts();
+    const pr = s.gh.addPull({ head: "vuln-bot/a-1", body: `x\n${encodePrMarker({ v: 1, ids: [GUAVA], scanSha: SHA, run: "1-1" })}`, mergeable: "CONFLICTING" });
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.deepEqual(s.plan().fix.ids, [JACKSON]);
+    assert.match(s.gh.scanningAlerts[0]!.help, new RegExp(`github\\.com/o/r/pull/${pr.number}\\) is open`));
+    assert.match(readFileSync(s.env.GITHUB_STEP_SUMMARY!, "utf8"), new RegExp(`conflict with the default branch.*#${pr.number}`));
+  });
+
+  test("a declined PR blocks its ID until a retry run names it (T-8)", async () => {
+    const s = withAlerts();
+    assert.equal(await s.run(), 0);
+    const fixText = s.plan().fix.findings[0]!.fix.text;
+    const pr = s.gh.addPull({ head: "vuln-bot/a-1", body: `x\n${encodePrMarker({ v: 1, ids: [GUAVA], scanSha: SHA, run: "1-1" })}`, state: "closed" });
+    attempts(s.gh, { [GUAVA]: { outcome: "pr-opened", fixText, pr: pr.number, run: "1-1", at: "t" } });
+    assert.equal(await s.run(), 0);
+    assert.deepEqual(s.plan().fix.ids, [JACKSON]);
+    assert.match(s.record().fixReasons[GUAVA], /declined/);
+
+    const retry = withAlerts({}, ["--ids", GUAVA, "--retry", "true"]);
+    retry.gh.pulls = s.gh.pulls;
+    retry.gh.branches = s.gh.branches;
+    retry.gh.files = s.gh.files;
+    assert.equal(await retry.run(), 0, retry.err.join(""));
+    assert.deepEqual(retry.plan().fix.ids, [GUAVA]);
+  });
+
+  test("a rejected upload fails the run and says why; one still processing does not", async () => {
+    const s = withAlerts();
+    s.gh.sarifStatus = { processing_status: "failed", errors: ["bad rule"] };
+    assert.equal(await s.run(), 1);
+    assert.match(readFileSync(s.env.GITHUB_STEP_SUMMARY!, "utf8"), /could not be updated.*bad rule/);
+    assert.equal(s.record().upload, "GitHub rejected the SARIF upload: bad rule");
+    s.gh.sarifStatus = { processing_status: "pending", errors: null };
+    assert.equal(await s.run(), 0);
+    assert.equal(s.record().upload, "uploaded, still processing");
+  });
+
+  test("no Advanced Security, a damaged attempts file or an unusable scan: nothing is uploaded", async () => {
+    const off = withAlerts();
+    off.gh.faults.push({ method: "GET", path: /code-scanning\/alerts$/, status: 403, body: { message: "Advanced Security must be enabled" } });
+    await assert.rejects(off.run(), /needs Advanced Security.*security-events: write/);
+    assert.deepEqual(off.gh.writes(), []);
+
+    const damaged = withAlerts();
+    damaged.gh.files.set("vuln-bot-state:attempts.json", "{");
+    await assert.rejects(damaged.run(), /attempts\.json/);
+    assert.deepEqual(damaged.gh.writes(), []);
+
+    const unusable = withAlerts({}, [], join(FIXTURES, "mend-empty.json"));
+    assert.equal(await unusable.run(), 1);
+    assert.deepEqual(unusable.gh.requests, []);
+  });
+
+  test("--retry needs the alerts tracker", async () => {
+    const s = setup(["--mode", "full", "--ids", GUAVA, "--retry", "true"]);
+    await assert.rejects(s.run(), /add the label vuln-bot\/retry-update/);
   });
 });

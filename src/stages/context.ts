@@ -18,11 +18,19 @@ export interface StageContext {
   /** Aborted on `session_shutdown` (a cancelled job). */
   signal?: AbortSignal;
   now?: () => number;
+  /** Waiting for GitHub to process an upload; tests do not wait. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** The run ID markers carry: `<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`, or `local`. */
 export function runIdOf(env: NodeJS.ProcessEnv): string {
   return env.GITHUB_RUN_ID ? `${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT || "1"}` : "local";
+}
+
+/** The repository's page on GitHub, for links to PRs and alerts. */
+export function repoUrlOf(env: NodeJS.ProcessEnv, repo: string): string {
+  const server = env.GITHUB_SERVER_URL?.replace(/\/+$/, "") ?? "";
+  return `${/^https:\/\/[A-Za-z0-9.-]+$/.test(server) ? server : "https://github.com"}/${repo}`;
 }
 
 export function errorText(e: unknown): string {

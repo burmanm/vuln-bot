@@ -33,6 +33,7 @@ interface Setup {
   retryLabelSeen?: string[];
   issueNumbersOverride?: (n: Record<string, number>) => Record<string, number>;
   agentSettings?: unknown;
+  tracker?: "issues" | "alerts";
 }
 
 function setup(o: Setup = {}) {
@@ -63,8 +64,10 @@ function setup(o: Setup = {}) {
     run: `${RUN_ID}-1`,
     mode: "full",
     scanSha: sha,
+    tracker: o.tracker ?? "issues",
+    ...(o.tracker === "alerts" ? { alertNumbers: { "CVE-1": 71, "CVE-2": 72 } } : {}),
     fix: { ids, findings: [F1, F2].filter((f) => ids.includes(f.id)) },
-    issueNumbers: o.issueNumbersOverride ? o.issueNumbersOverride(numbers) : numbers,
+    issueNumbers: o.tracker === "alerts" ? {} : o.issueNumbersOverride ? o.issueNumbersOverride(numbers) : numbers,
     retryLabelSeen: o.retryLabelSeen ?? ["CVE-1"],
   };
   writeFileSync(join(work, "plan.json"), JSON.stringify(plan));
@@ -313,5 +316,60 @@ describe("image updates", () => {
     assert.ok(prSubject("chore(deps):", ids).length <= 200);
     assert.match(prSubject("chore(deps):", ids), / and \d+ more$/);
     assert.equal(prSubject("x:", ["B", "A"]), "x: Fix A, B");
+  });
+});
+
+describe("publish with the alerts tracker (T-6, T-7)", () => {
+  const attempts = (gh: FakeGitHub) => JSON.parse(gh.files.get("vuln-bot-state:attempts.json") ?? "null");
+
+  test("opens the PR with alert links, records every attempt in one new branch, and touches no issue", async () => {
+    const s = setup({ tracker: "alerts" });
+    const before = s.gh.issues.map((i) => ({ ...i, comments: [...i.comments], labels: [...i.labels] }));
+    assert.equal(await s.run(), 0, s.err.join(""));
+    const pull = s.gh.pulls[0]!;
+    assert.match(pull.body, /\[alert\]\(https:\/\/github\.com\/o\/r\/security\/code-scanning\/71\)/);
+    assert.doesNotMatch(pull.body, /Fixes #/);
+    assert.deepEqual(decodePrMarker(pull.body)?.ids, ["CVE-1"]);
+    const file = attempts(s.gh);
+    assert.deepEqual(file.attempts["CVE-1"], { outcome: "pr-opened", fixText: "CVE-1-fix", pr: pull.number, run: "4321-1", at: "2026-11-27T03:00:00.000Z" });
+    assert.equal(file.attempts["CVE-2"].outcome, "not-fixed");
+    assert.match(file.attempts["CVE-2"].note, /No release fixes it/);
+    assert.deepEqual(s.gh.issues, before);
+    assert.ok(!s.gh.requests.some((r) => r.path === "/graphql"));
+    assert.match(s.summary(), /\| CVE-1 \| high \| 71 \| recorded pr-opened \(PR #\u200b?\d+\)/);
+  });
+
+  test("keeps the attempts of other IDs", async () => {
+    const s = setup({ tracker: "alerts" });
+    const other = { outcome: "refused", fixText: "x", run: "1-1", at: "t", note: "n" };
+    s.gh.branches.add("vuln-bot-state");
+    s.gh.files.set("vuln-bot-state:attempts.json", JSON.stringify({ v: 1, attempts: { "CVE-0": other } }));
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.deepEqual(Object.keys(attempts(s.gh).attempts), ["CVE-0", "CVE-1", "CVE-2"]);
+    assert.deepEqual(attempts(s.gh).attempts["CVE-0"], other);
+  });
+
+  test("an open bot PR for the same IDs is adopted, whatever its author did to the title", async () => {
+    const s = setup({ tracker: "alerts" });
+    const pull = s.gh.addPull({ head: "vuln-bot/abc-1", body: `x\n${encodePrMarker({ v: 1, ids: ["CVE-1"], scanSha: s.sha, run: "1-1" })}` });
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.equal(s.gh.pulls.length, 1);
+    assert.equal(attempts(s.gh).attempts["CVE-1"].pr, pull.number);
+  });
+
+  test("an attempt that cannot be written fails the job, and the PR stays", async () => {
+    const s = setup({ tracker: "alerts" });
+    s.gh.faults.push({ method: "POST", path: /\/git\/refs$/, status: 403, body: { message: "rule" } });
+    assert.equal(await s.run(), 1);
+    assert.equal(s.gh.pulls.length, 1);
+    assert.match(s.record().failures.join(), /attempts\.json on vuln-bot-state.*rule/);
+    assert.match(s.summary(), /failed to record/);
+  });
+
+  test("dry-run writes nothing", async () => {
+    const s = setup({ tracker: "alerts", mode: "dry-run" });
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.deepEqual(s.gh.writes(), []);
+    assert.match(s.record().prBody, /code-scanning\/71/);
   });
 });

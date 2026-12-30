@@ -40,6 +40,10 @@ export interface FakePull {
   reviewers: string[];
   /** The head repository, when it is a fork. */
   fork?: string;
+  author?: string;
+  commits?: Array<{ author: string; verified: boolean; message: string }>;
+  /** What the diff media type returns. */
+  diff?: string;
 }
 
 /** A code scanning alert. Like GitHub, it is the same alert while rule, path and fingerprint are. */
@@ -66,6 +70,7 @@ export interface RecordedRequest {
   query: string;
   body: unknown;
   authorization: string | null;
+  accept: string | null;
 }
 
 export interface Fault {
@@ -90,6 +95,8 @@ export class FakeGitHub {
   labels = new Map<string, string>();
   /** Open Dependabot alerts, as the REST API returns them. */
   dependabotAlerts: unknown[] = [];
+  /** Why Dependabot made no PR, by alert number (GraphQL only). */
+  dependabotErrors = new Map<number, { title: string; body: string }>();
   scanningAlerts: FakeScanningAlert[] = [];
   /** Every SARIF upload, decoded, with the ref and commit it was for. */
   uploads: Array<{ ref: string; sha: string; sarif: UploadedSarif }> = [];
@@ -151,6 +158,7 @@ export class FakeGitHub {
       query: u.search,
       body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
       authorization: headers.get("authorization"),
+      accept: headers.get("accept"),
     };
     this.requests.push(rec);
     this.onRequest?.(rec);
@@ -187,7 +195,7 @@ export class FakeGitHub {
   }
 
   private restPull(p: FakePull) {
-    return { number: p.number, state: p.state, merged: p.merged, title: p.title, body: p.body, html_url: `https://github.test/${this.repo}/pull/${p.number}`, head: { ref: p.head, repo: { full_name: p.fork ?? this.repo } }, base: { ref: p.base } };
+    return { number: p.number, state: p.state, merged: p.merged, title: p.title, body: p.body, html_url: `https://github.test/${this.repo}/pull/${p.number}`, user: { login: p.author ?? "vuln-bot-app[bot]" }, head: { ref: p.head, repo: { full_name: p.fork ?? this.repo } }, base: { ref: p.base } };
   }
 
   /** An analysis replaces the last one: alerts it lacks are fixed, and a dismissed one stays dismissed. */
@@ -321,8 +329,13 @@ export class FakeGitHub {
       issue.labels = issue.labels.filter((l) => l !== name);
       return json(200, issue.labels.map((n) => ({ name: n })));
     }
+    if (r.method === "GET" && (x = new RegExp(`^${base}/pulls/(\\d+)/commits$`).exec(p))) {
+      const pull = this.pulls.find((pl) => pl.number === Number(x![1]));
+      return pull ? this.list((pull.commits ?? []).map((c) => ({ author: { login: c.author }, commit: { message: c.message, verification: { verified: c.verified } } })), u) : json(404, { message: "Not Found" });
+    }
     if (r.method === "GET" && (x = new RegExp(`^${base}/pulls/(\\d+)$`).exec(p))) {
       const pull = this.pulls.find((pl) => pl.number === Number(x![1]));
+      if (pull !== undefined && r.accept === "application/vnd.github.diff") return new Response(pull.diff ?? "", { status: 200 });
       return pull ? json(200, { ...this.restPull(pull), mergeable: pull.mergeable === "UNKNOWN" ? null : pull.mergeable === "MERGEABLE" }) : json(404, { message: "Not Found" });
     }
     if (r.method === "GET" && p === `${base}/pulls`) {
@@ -361,6 +374,10 @@ export class FakeGitHub {
   private graphql(body: Record<string, unknown>): Response {
     const query = String(body.query);
     const vars = (body.variables ?? {}) as Record<string, unknown>;
+    if (/vulnerabilityAlerts\(states: \[OPEN\]/.test(query)) {
+      const nodes = [...this.dependabotErrors].map(([number, error]) => ({ number, dependabotUpdate: { error } }));
+      return json(200, { data: { repository: { vulnerabilityAlerts: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } });
+    }
     if (!/issues\(labels: \["vuln-bot"\]/.test(query) || !/includeClosedPrs: true/.test(query)) {
       return json(200, { errors: [{ type: "INTERNAL", message: "fake GitHub: unknown query" }] });
     }

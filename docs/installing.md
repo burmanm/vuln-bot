@@ -6,10 +6,13 @@ This guide sets vuln-bot up in a target repository. The design is
 ## 1. The GitHub App
 
 vuln-bot opens PRs as a GitHub App, so that the PRs' own `pull_request`
-workflows (the Mend check and CI) run. PRs opened with a job's
-`GITHUB_TOKEN` would not start them.
+workflows (the Mend check and CI) run. For a PR opened with a job's
+`GITHUB_TOKEN`, GitHub holds them until a person approves them.
 
-- **Permissions:** Contents, Pull requests and Issues: read and write. Never
+- **Permissions:** Contents, Pull requests and Issues: read and write. With
+  the `alerts` tracker, Issues is not needed: leave out `permission-issues`
+  in the workflow's App token step. An App the repository already has will do
+  if it has these. Never
   give it the Workflows permission: vuln-bot must not be able to change
   `.github/`.
 - **Installation:** install the App on the target repository.
@@ -50,9 +53,10 @@ by author, so no code changes; only the workflow's publish job does:
 - **Repository setting:** Settings → Actions → General → "Allow GitHub
   Actions to create and approve pull requests" must be on, or opening the PR
   fails.
-- **CI on bot PRs:** GitHub starts no workflows for a PR opened with
-  `GITHUB_TOKEN`. To run CI and the Mend check on a vuln-bot PR, a person
-  closes and reopens it.
+- **CI on bot PRs:** GitHub holds the workflows of a PR opened with
+  `GITHUB_TOKEN`. To run CI and the Mend check on a vuln-bot PR, a person with
+  write access selects "Approve workflows to run" on it. There is no setting
+  to approve them automatically; use an App for that.
 - **Secrets and variables:** `VULN_BOT_APP_PRIVATE_KEY` and
   `VULN_BOT_APP_CLIENT_ID` are not needed.
 - **What still holds:** `GITHUB_TOKEN` cannot change `.github/workflows`, and
@@ -136,9 +140,12 @@ bot PRs and shows that the fixed IDs are gone.
 vuln-bot can also read the repository's open Dependabot alerts. It merges them
 with Mend's findings by ID, so a vulnerability both report has one issue.
 
-1. Enable Dependabot alerts in the repository's settings. Dependabot security
-   updates can stay off: vuln-bot opens the PRs.
-2. Give the scan-plan job `vulnerability-alerts: read`.
+1. Enable Dependabot alerts in the repository's settings, and Dependabot
+   security updates too: where Dependabot has a PR that fixes an ID, vuln-bot
+   puts that change into its own PR without starting the agent. With them off,
+   the agent makes every change.
+2. Give the scan-plan job `vulnerability-alerts: read` and
+   `pull-requests: read`.
 3. Set `vulnBot.dependabot` to `true` in the agent directory's `settings.json`.
 
 - An alert has an issue when its severity is at or above `VULN_BOT_SEVERITY`,
@@ -148,6 +155,11 @@ with Mend's findings by ID, so a vulnerability both report has one issue.
 - Dismissing an alert on GitHub closes its issue in the next run, unless Mend
   reports the ID too.
 - When the alerts cannot be read, the run fails and no issue changes.
+- Merge vuln-bot's PR, not Dependabot's. CI on a Dependabot PR gets only the
+  repository's Dependabot secrets, so steps that need an Actions secret fail
+  there. Dependabot closes its PR when the update is on the default branch.
+- vuln-bot checks a Dependabot change in `package-lock.json` and `go.mod`. An
+  ID in another kind of manifest goes to the agent.
 
 ### Code scanning alerts instead of issues (optional)
 
@@ -161,11 +173,11 @@ vulnerability ID and one per shipped image version.
    place of `issues: write`. The other jobs stay as they are.
 3. **Set** `"tracker": "alerts"` under `vulnBot` in the agent directory's
    `settings.json`.
-4. **Hand Dependabot its own alerts.** Set `vulnBot.dependabot` to `true`, give
-   the job `vulnerability-alerts: read`, and turn on Dependabot security
-   updates in the repository's settings. vuln-bot then leaves every ID with an
-   open Dependabot alert to Dependabot, whose PRs GitHub links to the alerts.
-   While security updates are off, nobody opens PRs for those IDs.
+4. **Use the Dependabot alerts too,** if you want them
+   ([above](#dependabot-alerts-optional)). An ID with an open Dependabot alert
+   is tracked by that alert and gets no code scanning alert. vuln-bot still
+   opens its PR, and also takes changes that Dependabot has made for IDs below
+   `VULN_BOT_SEVERITY`.
 5. **Check the first upload.** Run `issues` mode twice. The second run must
    leave the same alerts open, with the same numbers.
 

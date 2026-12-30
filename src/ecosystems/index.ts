@@ -30,17 +30,17 @@ const helmParagraph = `This repository has Helm charts. A subchart's version is 
 
 Check the result with \`helm template\` before and after the change.`;
 
-/** Charts at the root or one directory below it. */
-function hasChart(root: string): boolean {
-  if (existsSync(join(root, "Chart.yaml"))) return true;
-  return readdirSync(root, { withFileTypes: true }).some((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules" && existsSync(join(root, d.name, "Chart.yaml")));
+/** Whether the file is at the root or one directory below it. */
+function hasNearRoot(root: string, file: string): boolean {
+  if (existsSync(join(root, file))) return true;
+  return readdirSync(root, { withFileTypes: true }).some((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules" && existsSync(join(root, d.name, file)));
 }
 
 const ECOSYSTEMS: ReadonlyArray<{ name: string; detect: (root: string) => boolean; paragraph: string }> = [
   { name: "Gradle", detect: isGradle, paragraph: gradleParagraph },
   { name: "Go", detect: (root) => existsSync(join(root, "go.mod")), paragraph: goParagraph },
-  { name: "npm", detect: (root) => existsSync(join(root, "package.json")), paragraph: npmParagraph },
-  { name: "Helm", detect: hasChart, paragraph: helmParagraph },
+  { name: "npm", detect: (root) => hasNearRoot(root, "package.json"), paragraph: npmParagraph },
+  { name: "Helm", detect: (root) => hasNearRoot(root, "Chart.yaml"), paragraph: helmParagraph },
 ];
 
 export const ECOSYSTEM_NAMES = ECOSYSTEMS.map((e) => e.name);

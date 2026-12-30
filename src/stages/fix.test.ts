@@ -6,8 +6,10 @@ import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
 import { parseOptions } from "../config.ts";
 import type { Finding, Plan, Session } from "../core/schemas.ts";
+import { lockfile } from "../testing/dependabot.ts";
 import { makeRepo, writeFiles } from "../testing/git-repo.ts";
 import { FIX_FILES, runFixStage } from "./fix.ts";
+import { makePatch } from "./patch.ts";
 
 const FAKE = join(dirname(fileURLToPath(import.meta.url)), "..", "agent", "acp", "fake-agent.ts");
 const SECRET = "ghs_secretTokenValue0123";
@@ -24,10 +26,10 @@ const finding: Finding = {
   fix: { available: true, text: "com.google.guava:guava:33.7.2", url: "" },
 };
 
-function setup(o: { scenario?: string; files?: Record<string, string>; env?: Record<string, string>; deadline?: number; headOverride?: string; settings?: unknown; findings?: Finding[] } = {}) {
+function setup(o: { scenario?: string; files?: Record<string, string>; env?: Record<string, string>; deadline?: number; headOverride?: string; settings?: unknown; findings?: Finding[]; dependabotPatch?: string } = {}) {
   const repo = makeRepo(o.files ?? { "build.gradle": "plugins {}\n", "gradle.properties": "guavaVersion=33.4.8-jre\n" });
   const work = mkdtempSync(join(tmpdir(), "vuln-bot-fix-"));
-  const plan: Plan = { run: "9-1", mode: "full", scanSha: o.headOverride ?? repo.sha, tracker: "issues", fix: { ids: (o.findings ?? [finding]).map((f) => f.id), findings: o.findings ?? [finding] }, issueNumbers: { "CVE-1": 3 }, retryLabelSeen: [] };
+  const plan: Plan = { run: "9-1", mode: "full", scanSha: o.headOverride ?? repo.sha, tracker: "issues", fix: { ids: (o.findings ?? [finding]).map((f) => f.id), findings: o.findings ?? [finding] }, issueNumbers: { "CVE-1": 3 }, ...(o.dependabotPatch !== undefined ? { dependabotPatch: o.dependabotPatch } : {}), retryLabelSeen: [] };
   writeFileSync(join(work, "plan.json"), JSON.stringify(plan));
   const agentDir = join(work, "agent");
   writeFiles(agentDir, {
@@ -166,7 +168,7 @@ describe("the fix stage with images", { timeout: 60_000 }, () => {
     assert.match(s.read(FIX_FILES.patch), /12\.4\.17/);
     assert.match(s.read(FIX_FILES.patch), /33\.7\.2/);
     assert.doesNotMatch(s.record().prompt, /IMAGE:/);
-    assert.match(s.record().prompt, /already been updated in `values\.yaml`/);
+    assert.match(s.record().prompt, /already been made in `values\.yaml`/);
   });
 
   test("the agent fails: the patch and the result keep the tag edit alone", async () => {
@@ -190,5 +192,60 @@ describe("the fix stage with images", { timeout: 60_000 }, () => {
     assert.equal(await s.run(), 0);
     assert.equal(result(s)[0]!.status, "not-fixed");
     assert.match(result(s)[0]!.note, /reported this as done, but values\.yaml does not pin 12\.4\.17/);
+  });
+});
+
+describe("the fix stage with Dependabot's changes", { timeout: 60_000 }, () => {
+  const LOCK = "ui/package-lock.json";
+  const FILES = { "build.gradle": "plugins {}\n", "gradle.properties": "guavaVersion=33.4.8-jre\n", [LOCK]: lockfile({ semver: "7.8.5" }) };
+  const dependabotPatch = (() => {
+    const r = makeRepo(FILES);
+    writeFiles(r.dir, { [LOCK]: lockfile({ semver: "7.8.6" }) });
+    return makePatch(r.dir, r.sha).patch;
+  })();
+  const taken: Finding = {
+    ...finding,
+    id: "CVE-7",
+    severity: "low",
+    dependabot: { alerts: [], alone: true, vulnerable: [{ package: "semver", manifest: LOCK, range: "< 7.8.6" }], update: { prs: [9], from: "7.8.5", to: "7.8.6", files: [LOCK] } },
+  };
+  const result = (s: ReturnType<typeof setup>) => (JSON.parse(s.read(FIX_FILES.result)).results as Array<{ id: string; status: string; note: string }>).sort((a, b) => a.id.localeCompare(b.id));
+
+  test("V-1: nothing else to do: no agent is started", async () => {
+    const s = setup({ files: FILES, findings: [taken], dependabotPatch });
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.deepEqual(s.session(), { started: false, agent: false, treeChanged: true, endedBy: "finished", wallMs: 0, toolCalls: 0 });
+    assert.equal(s.read(FIX_FILES.patch), dependabotPatch);
+    assert.deepEqual(result(s).map((r) => [r.id, r.status]), [["CVE-7", "fixed"]]);
+    assert.match(result(s)[0]!.note, /Dependabot's PR 9 without an agent/);
+  });
+
+  test("the agent works on top of it, and is not asked about it", async () => {
+    const s = setup({ files: FILES, findings: [finding, taken], dependabotPatch });
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.deepEqual(result(s).map((r) => [r.id, r.status]), [["CVE-1", "fixed"], ["CVE-7", "fixed"]]);
+    assert.match(s.read(FIX_FILES.patch), /33\.7\.2[\s\S]*7\.8\.6/);
+    assert.doesNotMatch(s.record().prompt, /CVE-7/);
+    assert.match(s.record().prompt, /already been made in `ui\/package-lock\.json`/);
+  });
+
+  test("the agent brings the vulnerable version back: not fixed", async () => {
+    const s = setup({ files: FILES, findings: [finding, taken], dependabotPatch, env: { FAKE_WRITE: `${LOCK}=${lockfile({ semver: "7.8.4" }).replace(/\n/g, "\\n")}` } });
+    assert.equal(await s.run(), 0, s.err.join(""));
+    assert.deepEqual(result(s).map((r) => [r.id, r.status]), [["CVE-1", "fixed"], ["CVE-7", "not-fixed"]]);
+    assert.match(result(s)[1]!.note, /7\.8\.4 is back/);
+  });
+
+  test("the agent fails: Dependabot's change is kept alone", async () => {
+    const s = setup({ files: FILES, findings: [finding, taken], dependabotPatch, env: { FAKE_FINAL_TEXT: "I could not do it." } });
+    assert.equal(await s.run(), 0);
+    assert.deepEqual(result(s).map((r) => r.id), ["CVE-7"]);
+    assert.equal(s.read(FIX_FILES.patch), dependabotPatch);
+  });
+
+  test("an update without its patch is a config error, so nothing is recorded", async () => {
+    const s = setup({ files: FILES, findings: [taken] });
+    assert.equal(await s.run(), 0);
+    assert.equal(s.session().errorKind, "config");
   });
 });

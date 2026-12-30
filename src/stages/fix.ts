@@ -1,6 +1,7 @@
 /**
- * The fix stage (item 29), in the fix job: plain code updates the image tags
- * it can (I-9), one ACP session with the agent covers the rest, if any, then
+ * The fix stage (item 29), in the fix job: plain code applies the changes
+ * Dependabot has already made (V-1) and updates the image tags it can (I-9),
+ * one ACP session with the agent covers the rest, if any, then
  * plain code writes what happened. A failed session does not lose plain
  * code's edits: the patch then holds those alone.
  *
@@ -18,7 +19,7 @@
  * It exits 0 whenever it wrote `session.json`, so the publish stage can
  * record the outcome, and 1 only when it could not write its files.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Value } from "typebox/value";
 import { DEFAULT_LIMITS, type FixSessionResult, runFixSession } from "../agent/acp/fix-step.ts";
@@ -30,9 +31,10 @@ import { detectEcosystems, ECOSYSTEM_NAMES } from "../ecosystems/index.ts";
 import { appendSummary, redact, writeRecord } from "../record.ts";
 import { versions } from "../versions.ts";
 import { errorText, type StageContext } from "./context.ts";
+import { checkRanges } from "./dependabot-updates.ts";
 import { FIX_FILES } from "./fix-files.ts";
 import { applyTagTarget, checkTarget } from "./image-edits.ts";
-import { git, makePatch } from "./patch.ts";
+import { applyPatch, git, makePatch } from "./patch.ts";
 
 export { FIX_FILES };
 
@@ -49,10 +51,19 @@ interface PlainEdits {
   handedOver: Record<string, string>;
 }
 
-/** Apply every image target that needs no judgment (I-9). */
-function plainEdits(checkout: string, findings: readonly Finding[]): PlainEdits {
+/** Apply Dependabot's changes (V-1), then every image target that needs no judgment (I-9). */
+function plainEdits(checkout: string, plan: Plan): PlainEdits {
   const out: PlainEdits = { entries: [], files: [], left: [], handedOver: {} };
-  for (const f of findings) {
+  // The plan stage tried this patch on the same commit.
+  if (plan.dependabotPatch !== undefined) applyPatch(plan.dependabotPatch, checkout);
+  for (const f of plan.fix.findings) {
+    const update = f.dependabot?.update;
+    if (update !== undefined) {
+      if (plan.dependabotPatch === undefined) throw new Error(`the plan has no patch for ${f.id}`);
+      out.files = [...new Set([...out.files, ...update.files])];
+      out.entries.push({ id: f.id, status: "fixed", from: update.from, to: update.to, files: update.files, note: `vuln-bot applied the change of Dependabot's PR ${update.prs.join(", ")} without an agent, and checked that no vulnerable version is left in the lockfile or module file.` });
+      continue;
+    }
     const t = f.image?.target;
     if (f.image === undefined || t === undefined || t.edit !== "plain") {
       out.left.push(f);
@@ -94,10 +105,10 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
   if (!("session" in prepared)) {
     record.ids = prepared.plan.fix.ids;
     try {
-      plain = plainEdits(o.checkout, prepared.plan.fix.findings);
+      plain = plainEdits(o.checkout, prepared.plan);
       if (plain.entries.length > 0) plainPatch = makePatch(o.checkout, prepared.plan.scanSha).patch;
     } catch (e) {
-      prepared = configError(`cannot update the image tags: ${errorText(e)}`);
+      prepared = configError(`plain code cannot make its updates: ${errorText(e)}`);
       plain = { entries: [], files: [], left: [], handedOver: {} };
     }
     record.plain = { entries: plain.entries, handedOver: plain.handedOver };
@@ -105,7 +116,7 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
   if ("session" in prepared) {
     outcome = prepared;
   } else if (plain.left.length === 0) {
-    io.stderr(`vuln-bot: ${plain.entries.length} image tag(s) updated; nothing is left for the agent\n`);
+    io.stderr(`vuln-bot: plain code made ${plain.entries.length} update(s); nothing is left for the agent\n`);
     outcome = { session: { started: false, agent: false, treeChanged: true, endedBy: "finished", wallMs: 0, toolCalls: 0 } };
   } else {
     const { plan, agent } = prepared;
@@ -154,7 +165,10 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
     if (outcome.session.started) {
       try {
         const made = makePatch(o.checkout, (prepared as { plan: Plan }).plan.scanSha);
-        if (agentWork) patch = made.patch;
+        if (agentWork) {
+          patch = made.patch;
+          plain.entries = plain.entries.map((e) => stillFixed(o.checkout, e, (prepared as { plan: Plan }).plan));
+        }
         // Whether the agent changed anything, over plain code's edits.
         outcome.session.treeChanged = plain.entries.length > 0 ? made.patch !== plainPatch : made.treeChanged;
       } catch (e) {
@@ -193,6 +207,16 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
     io.stderr(`vuln-bot: cannot write the fix files: ${errorText(e)}\n`);
     return 1;
   }
+}
+
+/** The agent works on top of plain code's changes, and a package manager may undo one. */
+function stillFixed(checkout: string, e: FixResultEntry, plan: Plan): FixResultEntry {
+  const d = plan.fix.findings.find((f) => f.id === e.id)?.dependabot;
+  if (d?.update === undefined || d.vulnerable === undefined) return e;
+  const read = (path: string) => (existsSync(join(checkout, path)) ? readFileSync(join(checkout, path), "utf8") : undefined);
+  const now = checkRanges(read, d.vulnerable);
+  if (now !== undefined && now.vulnerable.length === 0) return e;
+  return { ...e, status: "not-fixed", note: `vuln-bot applied Dependabot's change, but after the agent's work ${now === undefined ? "its versions cannot be read" : `${now.vulnerable.join(", ")} is back`}.` };
 }
 
 function prepare(o: Options): { plan: Plan; agent: AgentConfig } | { session: Session; error: string } {

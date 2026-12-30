@@ -42,6 +42,7 @@ import { clientFromEnv } from "../github/client.ts";
 import { ATTEMPTS_PATH, type LinkedPr, Repo, type RepoIssue, STATE_BRANCH } from "../github/repo.ts";
 import { appendSummary, writeRecord } from "../record.ts";
 import { errorText, repoUrlOf, runIdOf, type StageContext } from "./context.ts";
+import { alertNumber } from "./dependabot-updates.ts";
 import { FIX_FILES } from "./fix-files.ts";
 import { applyPatch, checkPatch, git } from "./patch.ts";
 
@@ -106,16 +107,23 @@ function sessionEnding(s: Session, fix: FixArtifacts): Pick<IdOutcome, "outcome"
  * The outcome table: the fix stage's ending first, then the result and the
  * patch checks. `patchCheck` runs the checks that need a checkout.
  *
- * An image that the plan gives to plain code (I-9) does not depend on the
+ * An ID that the plan gives to plain code (I-9, V-1) does not depend on the
  * session: its entry counts even when the agent failed on the other IDs.
  */
 export function decideOutcomes(ids: readonly string[], fix: FixArtifacts | undefined, patchCheck: (patch: string) => { ok: true } | { ok: false; check: string; reason: string }, findings: readonly Finding[] = []): IdOutcome[] {
   if (fix === undefined) return all(ids, "timed-out", "the fix job left no artifact (it was stopped or timed out)");
   if (fix.session === undefined) return all(ids, "refused", fix.sessionError ?? "no session.json");
-  const targets = new Map(findings.flatMap((f) => (f.image?.target !== undefined ? [[canonicalId(f.id), f.image.target] as const] : [])));
+  // What plain code or the plan decided: the version the result must name.
+  const targets = new Map(
+    findings.flatMap((f): Array<[string, { to: string; plain: boolean }]> => {
+      if (f.image?.target !== undefined) return [[canonicalId(f.id), { to: f.image.target.to, plain: f.image.target.edit === "plain" }]];
+      if (f.dependabot?.update !== undefined) return [[canonicalId(f.id), { to: f.dependabot.update.to, plain: true }]];
+      return [];
+    }),
+  );
   const byId = new Map((fix.result?.results ?? []).map((r) => [canonicalId(r.id), r]));
   const ending = sessionEnding(fix.session, fix);
-  const decided = new Set(ending === undefined ? ids : ids.filter((id) => targets.get(id)?.edit === "plain" && byId.get(id)?.status === "fixed"));
+  const decided = new Set(ending === undefined ? ids : ids.filter((id) => targets.get(id)?.plain === true && byId.get(id)?.status === "fixed"));
   if (ending !== undefined && decided.size === 0) return all(ids, ending.outcome, ending.reason);
 
   const claims = checkClaims(fix.result!, ids);
@@ -194,7 +202,13 @@ export async function runPublishStage(o: Options, ctx: StageContext): Promise<nu
   const issues = withAlerts ? [] : await repo.listBotIssues();
   const botPrs = withAlerts ? await repo.listBotPulls() : issues.flatMap((i) => i.botPrs);
   const alertNumbers = plan.alertNumbers ?? {};
-  const alertUrls = withAlerts ? Object.fromEntries(Object.entries(alertNumbers).map(([id, n]) => [canonicalId(id), `${repoUrlOf(env, o.repo!)}/security/code-scanning/${n}`])) : undefined;
+  const security = `${repoUrlOf(env, o.repo)}/security`;
+  const alertUrls = withAlerts
+    ? {
+        ...Object.fromEntries([...findings].flatMap(([id, f]) => (f.dependabot?.alerts ?? []).slice(0, 1).map((u) => [id, alertNumber(u)] as const)).filter(([, n]) => n !== undefined).map(([id, n]) => [id, `${security}/dependabot/${n}`])),
+        ...Object.fromEntries(Object.entries(alertNumbers).map(([id, n]) => [canonicalId(id), `${security}/code-scanning/${n}`])),
+      }
+    : undefined;
   const issueOf = verifiedIssues(issues, plan.issueNumbers);
   const issueNumbers = Object.fromEntries([...issueOf].map(([id, i]) => [id, i.number]));
   const dropped = Object.keys(plan.issueNumbers).filter((id) => !issueOf.has(id));

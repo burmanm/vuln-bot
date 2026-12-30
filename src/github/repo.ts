@@ -60,6 +60,27 @@ const ISSUES_QUERY = `query($owner: String!, $name: String!, $after: String) {
   }
 }`;
 
+/** The account behind Dependabot's PRs and commits. */
+const DEPENDABOT = "dependabot[bot]";
+
+const ERRORS_QUERY = `query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    vulnerabilityAlerts(states: [OPEN], first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { number dependabotUpdate { error { title body } } }
+    }
+  }
+}`;
+
+interface GqlErrors {
+  repository: {
+    vulnerabilityAlerts: {
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
+      nodes: Array<{ number: number; dependabotUpdate: { error: { title: string; body: string } | null } | null } | null>;
+    } | null;
+  } | null;
+}
+
 interface GqlPr {
   number: number;
   state: "OPEN" | "CLOSED" | "MERGED";
@@ -92,7 +113,9 @@ interface RestPull {
   number: number;
   html_url: string;
   state: string;
+  user?: { login: string } | null;
   head: { ref: string; repo?: { full_name: string } | null };
+  base?: { ref: string };
 }
 interface RestPullDetail extends RestPull {
   merged: boolean;
@@ -150,6 +173,47 @@ export class Repo {
   /** The open Dependabot alerts, as the API returns them. The token needs `vulnerability-alerts: read`. */
   async listDependabotAlerts(): Promise<unknown[]> {
     return this.client.paginate<unknown>(`${this.base}/dependabot/alerts?state=open`);
+  }
+
+  /**
+   * Dependabot's open PRs against the default branch, with their commit
+   * messages. One that someone else has pushed to is left out: its diff is
+   * no longer what Dependabot made.
+   */
+  async listDependabotPulls(): Promise<Array<{ number: number; messages: string[] }>> {
+    const full = `${this.owner}/${this.name}`.toLowerCase();
+    const open = (await this.client.paginate<RestPull>(`${this.base}/pulls?state=open`)).filter((p) => p.user?.login === DEPENDABOT && p.head.repo?.full_name.toLowerCase() === full);
+    if (open.length === 0) return [];
+    const base = await this.getDefaultBranch();
+    const out: Array<{ number: number; messages: string[] }> = [];
+    for (const p of open.filter((x) => x.base?.ref === base)) {
+      const commits = await this.client.paginate<{ author: { login?: string } | null; commit: { message: string; verification?: { verified: boolean } } }>(`${this.base}/pulls/${p.number}/commits`);
+      if (commits.every((c) => c.author?.login === DEPENDABOT && c.commit.verification?.verified === true)) out.push({ number: p.number, messages: commits.map((c) => c.commit.message) });
+    }
+    return out;
+  }
+
+  /** A PR's change as a git diff. */
+  async pullDiff(number: number): Promise<string> {
+    return this.client.get<string>(`${this.base}/pulls/${number}`, { accept: "application/vnd.github.diff", text: true });
+  }
+
+  /** Why Dependabot could not update a package, by the number of the open alert. Only GraphQL has it. */
+  async dependabotErrors(): Promise<Map<number, string>> {
+    const out = new Map<number, string>();
+    let after: string | null = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const data: GqlErrors = await this.client.graphql<GqlErrors>(ERRORS_QUERY, { owner: this.owner, name: this.name, after });
+      const alerts = data.repository?.vulnerabilityAlerts;
+      if (alerts === undefined || alerts === null) throw new Error(`the alerts of ${this.owner}/${this.name} are not readable`);
+      for (const a of alerts.nodes) {
+        const e = a?.dependabotUpdate?.error;
+        if (a !== null && e !== undefined && e !== null) out.set(a.number, `${e.title}: ${e.body}`);
+      }
+      if (!alerts.pageInfo.hasNextPage || alerts.pageInfo.endCursor === null) break;
+      after = alerts.pageInfo.endCursor;
+    }
+    return out;
   }
 
   async getIssue(number: number): Promise<{ number: number; state: string; title: string; body: string }> {

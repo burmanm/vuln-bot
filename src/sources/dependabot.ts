@@ -40,6 +40,8 @@ interface Alert {
   version: string;
   manifest: string;
   patched: string;
+  /** The vulnerable versions, as `>= 7.0.0, < 7.8.6`, or "". */
+  range: string;
 }
 
 function readAlert(raw: unknown): Alert {
@@ -69,6 +71,7 @@ function readAlert(raw: unknown): Alert {
     version: /^v?\d[\w.+-]*$/.test(version) ? version : "",
     manifest: str(dependency.manifest_path).replace(/^\/+/, ""),
     patched: str(obj(vulnerability.first_patched_version).identifier),
+    range: str(vulnerability.vulnerable_version_range),
   };
 }
 
@@ -108,7 +111,11 @@ function toFinding(alerts: Alert[]): Finding {
     published: first.published,
     libraries: [...libraries.values()],
     fix: { available: patched && !manual, text: sorted(all.filter((a) => a.patched !== "").map((a) => `${a.package} ${a.patched}`)).join(", "), url: "", ...(manual && patched ? { manual } : {}) },
-    dependabot: { alerts: sorted(all.map((a) => a.url).filter((u) => u !== "")), alone: true },
+    dependabot: {
+      alerts: sorted(all.map((a) => a.url).filter((u) => u !== "")),
+      alone: true,
+      ...(all.every((a) => a.range !== "" && a.manifest !== "") ? { vulnerable: all.map((a) => ({ package: a.package, manifest: a.manifest, range: a.range })) } : {}),
+    },
   };
 }
 
@@ -141,6 +148,9 @@ function mergeOne(m: Finding, d: Finding): Finding {
     if (same.length === 0) libraries.push(extra);
     for (const l of same) l.dependencyFiles = sorted([...l.dependencyFiles, ...extra.dependencyFiles]);
   }
+  // Dependabot's change fixes the ID only when it reports every library that Mend does.
+  const known = new Set(d.libraries.map((l) => libraryKey(l.file)));
+  const vulnerable = m.libraries.every((l) => known.has(libraryKey(l.file))) ? d.dependabot?.vulnerable : undefined;
   const manual = d.fix.manual === true;
   const tokens = [m.fix.text, d.fix.text].flatMap((t) => t.split(", ")).filter((t) => t !== "");
   return {
@@ -152,6 +162,6 @@ function mergeOne(m: Finding, d: Finding): Finding {
     published: m.published || d.published,
     libraries,
     fix: { available: !manual && (m.fix.available || d.fix.available), text: sorted(tokens).join(", "), url: m.fix.url, ...(manual ? { manual } : {}) },
-    dependabot: { alerts: d.dependabot?.alerts ?? [], alone: false },
+    dependabot: { alerts: d.dependabot?.alerts ?? [], alone: false, ...(vulnerable !== undefined ? { vulnerable } : {}) },
   };
 }

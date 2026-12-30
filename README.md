@@ -14,12 +14,12 @@ Every night, a workflow in the target repository:
    in a job whose GitHub token can only read the repository;
 4. opens one PR with a `Fixes #N` line for each issue the change fixes.
 
-It can also read the repository's Dependabot alerts next to Mend's findings
-([Dependabot alerts](docs/installing.md#dependabot-alerts-optional)).
+It can also read the repository's Dependabot alerts next to Mend's findings.
+Where Dependabot has already made the change, vuln-bot checks it and puts it
+into its own PR without the agent ([Dependabot alerts](docs/installing.md#dependabot-alerts-optional)).
 
 It can track its findings as code scanning alerts in GitHub's Security tab
-instead of issues, and leave what Dependabot already reports to Dependabot
-([Code scanning alerts](docs/installing.md#code-scanning-alerts-instead-of-issues-optional)).
+instead of issues ([Code scanning alerts](docs/installing.md#code-scanning-alerts-instead-of-issues-optional)).
 
 It can also scan the container images a repository ships with osv-scanner, keep
 one issue per vulnerable image version, and update the tag or the Helm chart
@@ -49,7 +49,7 @@ command of a pi package (`pi-vuln/`), started by the composite action in
 | `src/ecosystems/` | Gradle, Go, npm and Helm detection and their prompt paragraphs |
 | `src/github/` | The GitHub client, repository operations, and a fetch-level fake for tests |
 | `src/agent/` | The ACP runner, the fix prompt and result parsing |
-| `src/stages/` | The plan, fix and publish stages |
+| `src/stages/` | The plan, fix and publish stages, and trying Dependabot's PRs (`dependabot-updates.ts`) |
 | `src/cli/` | The CLI and the pi launcher |
 | `pi-vuln/` | The pi package with the `/vuln-bot` command |
 | `agent/` | The default agent directory (`settings.json`, `acp.json`) |

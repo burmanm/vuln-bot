@@ -238,7 +238,7 @@ export function prBody(results: readonly FixResultEntry[], findings: readonly Fi
   const notes = results.map((r) => `- ${cell(r.id)} (${r.status}): ${r.note.trim() === "" ? "no note" : inert(r.note, { indent: 2, inline: true })}`);
   const fixes =
     alertUrls !== undefined
-      ? ["The alerts close when a nightly scan of the default branch no longer finds these IDs."]
+      ? ["The alerts close when a scan of the default branch no longer finds these IDs."]
       : fixed.filter((r) => Object.hasOwn(issueNumbers, r.id)).map((r) => `Fixes #${issueNumbers[r.id]}`);
   const images = fixed.flatMap((r) => {
     const image = byId.get(r.id)?.image;
@@ -247,7 +247,8 @@ export function prBody(results: readonly FixResultEntry[], findings: readonly Fi
     const chart = t.chart !== undefined ? `${t.chart.dependency} ${t.chart.from} to ${t.chart.to}` : "";
     return [`| ${cell(image.component ?? "")} | ${cell(`${image.repository}:${t.to}`)} | ${cell(chart)} | ${t.clears.length} | ${t.remaining} | ${cell(t.digest)} |`];
   });
-  const anyImage = results.some((r) => isImageId(r.id));
+  const taken = [...new Set(fixed.flatMap((r) => byId.get(r.id)?.dependabot?.update?.prs ?? []))].sort((a, b) => a - b);
+  const plainWork = results.some((r) => isImageId(r.id)) || taken.length > 0;
   return [
     `vuln-bot updates dependencies to fix vulnerabilities that ${reporters(findings.filter((f) => results.some((r) => r.id === f.id))).join(" or ") || "the scan"} reports on the default branch. A person reviews and merges this PR; the PR's own Mend run and CI check the change.`,
     "",
@@ -258,7 +259,8 @@ export function prBody(results: readonly FixResultEntry[], findings: readonly Fi
     ...(images.length > 0
       ? ["### Image updates", "", "vuln-bot chose these versions by scanning them, and scanned the digests shown. The counts are High and Critical IDs, or the configured threshold.", "", "| Component | Image | Chart | Cleared | Remaining | Scanned digest |", "| --- | --- | --- | --- | --- | --- |", ...images, ""]
       : []),
-    anyImage ? "### Notes" : "### Notes from the agent",
+    ...(taken.length > 0 ? [`This includes Dependabot's changes from ${taken.map((n) => `#${n}`).join(", ")}, which Dependabot can close once this is merged.`, ""] : []),
+    plainWork ? "### Notes" : "### Notes from the agent",
     "",
     ...notes,
     "",

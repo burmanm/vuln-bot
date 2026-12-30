@@ -4,7 +4,8 @@
 *   **Status:** Proposed (revised after Goldfish review). Amended 2026-12-17
     with image findings (I-1 to I-14), and on 2026-12-29 with Dependabot
     alerts and two settings (S-1 to S-4), and on 2026-12-30 with code scanning
-    alerts as a tracker (T-1 to T-8).
+    alerts as a tracker (T-1 to T-8) and Dependabot's PRs as the first pass
+    (V-1 to V-5).
 *   **Date:** 2026-11-27
 
 --------------------------------------------------------------------------------
@@ -297,11 +298,16 @@ For the image amendment:
 | T-1 | `vulnBot.tracker` is `issues` (default) or `alerts`. With `alerts`, findings are code scanning alerts and vuln-bot opens no issues. It needs GitHub Code Security (Advanced Security) in a private repository. | user, 2026-12-30 |
 | T-2 | Every run that is not a dry run uploads the full list of findings at or above the threshold, as one SARIF analysis of the default branch. GitHub opens and closes the alerts from it. `--ids` limits fix work only, because a partial list would close every other alert. | tracker amendment |
 | T-3 | An alert's identity is its ID alone: the rule ID, a fixed path and the fingerprint are made from it. Mend's build files are never the path, because they differ between scans of one commit. | tracker amendment |
-| T-4 | With `alerts` and `vulnBot.dependabot`, an ID that has an open Dependabot alert is left to Dependabot: no code scanning alert and no fix work. Dependabot security updates open its PR. Amends S-3 and S-4 for this tracker. | user, 2026-12-30 |
+| T-4 | With `alerts` and `vulnBot.dependabot`, an ID that has an open Dependabot alert is left to Dependabot: no code scanning alert and no fix work. Dependabot security updates open its PR. Amends S-3 and S-4 for this tracker. **Replaced the same day by V-1 to V-5.** | user, 2026-12-30 |
 | T-5 | A dismissed alert is a "won't fix": it stays in the upload, but is not fix work until someone reopens it. Amends U-4 for this tracker. | tracker amendment |
 | T-6 | Attempts are kept in `attempts.json` on the branch `vuln-bot-state`, which only the publish job writes. `declined` and `not-fixed-after-merge` are not stored: the plan stage reads them from the state of the PR. | tracker amendment |
 | T-7 | Bot PRs are the open PRs from `vuln-bot/` branches of the repository itself, and the PRs that `attempts.json` names. Their PR marker says which IDs they cover. | tracker amendment |
 | T-8 | The retry label becomes a manual run with `ids` and `retry`. Amends U-19 and R-2 for this tracker. | tracker amendment |
+| V-1 | When Dependabot has an open PR that fixes an ID, plain code applies that PR's change and vuln-bot's PR contains it. No agent is involved. The agent gets only the IDs that Dependabot did not fix. | user, 2026-12-30 |
+| V-2 | A Dependabot PR is used only when Dependabot opened it from the repository itself, made and signed every commit in it, and does not touch `.github/`. The change must also leave no version in the ID's vulnerable ranges, checked in the manifest on the scanned commit. The PR's title and metadata are not trusted for this. | Dependabot amendment |
+| V-3 | With `alerts`, an ID that a Dependabot PR fixes is fix work at any severity, because it costs no agent run. The threshold still decides what the agent gets. | Dependabot amendment |
+| V-4 | When Dependabot could not make the update, its error goes into the agent's prompt, as data. If it cannot be read, the agent works without it. | Dependabot amendment |
+| V-5 | With `alerts`, the Dependabot alert keeps tracking its ID: there is no code scanning alert for it, but it is fix work like any other ID. Replaces T-4. | user, 2026-12-30 |
 
 ## Risks & Mitigations
 
@@ -322,7 +328,8 @@ For the image amendment:
 | One failed pull (registry outage, Docker Hub rate limit) makes the whole scan unusable. | A night with no issue changes and no fixes. | Registry logins in the `REPOSITORY` step. The run fails visibly, and the next night tries again (R-3). | Accepted. A partial scan would close issues wrongly (G-2). |
 | The scan-plan job pulls images with the repository's registry credentials, and runs `helm template` on the checkout. | Code in the default branch could read those credentials. | It already runs Gradle and the Mend CLI with the Mend secrets. The default branch is reviewed code. | Accepted. |
 | GitHub's processing of vuln-bot's SARIF is tested only against a fake. | Alerts could look wrong, or be matched differently between uploads. | The plan stage waits for GitHub's verdict on the upload and fails when it is rejected. The first `issues` run in a repository is checked by hand, twice (docs/installing.md). | To verify on the first upload. |
-| Dependabot cannot make the update for an ID left to it (T-4), or names no patched version while Mend does. | The ID stays open with no PR. | The Dependabot alert shows the error, and the job summary lists every ID left to Dependabot. | Accepted. |
+| Dependabot's PR pulls in a new release that is itself malicious. | Bot PRs run CI with repository secrets before a person reviews them. | The same holds for a version bob picks, and for any PR by a person. vuln-bot runs nothing from the change itself. | Accepted, as the first risk in this table. |
+| The scan-plan job's token may not be allowed to read Dependabot's errors, which only GraphQL has. | The agent does not learn why Dependabot failed. | The run goes on without them, and the record says so (V-4). | To verify on the first run. |
 | The branch `vuln-bot-state` is deleted, or an attempt could not be written to it. | Blocked IDs are tried again once. | A failed write fails the publish job. Open PRs are found without the branch (T-7). | Accepted. |
 
 ## Critical User Journeys (CUJs)
@@ -1064,14 +1071,15 @@ alert. `riptano/cassandra-sidecar` has no Advanced Security, so issues stay.
 
 | Finding | Tracked by | PR from |
 | --- | --- | --- |
-| An ID with an open Dependabot alert (T-4) | That alert | Dependabot security updates |
+| An ID with an open Dependabot alert (V-5) | That alert | vuln-bot, with Dependabot's change where there is one (V-1) |
 | Any other ID that Mend reports | One code scanning alert | vuln-bot |
 | A shipped image version (I-3) | One code scanning alert | vuln-bot |
 
 GitHub's link from a Dependabot alert to its PR is made only by Dependabot
-itself: the API can read it, but not set it. That is why those PRs are left to
-Dependabot. When its alert closes and Mend still reports the ID, vuln-bot
-takes the ID over in the next run.
+itself: the API can read it, but not set it. So the alert links Dependabot's
+own PR, not vuln-bot's. The alert closes when the fixed version is on the
+default branch, whoever put it there. When its alert is gone and Mend still
+reports the ID, the ID gets a code scanning alert in the next run.
 
 **The plan stage** (`src/core/alert-planner.ts`, `src/stages/plan-alerts.ts`):
 
@@ -1108,6 +1116,54 @@ are written to `attempts.json` in one commit through GitHub's API.
 
 **Tokens.** The scan-plan job needs `security-events: write` in place of
 `issues: write`. The publish job's token needs nothing new.
+
+### Dependabot makes the change first (amendment, V-1 to V-5)
+
+**Why.** T-4 left every ID with a Dependabot alert to Dependabot. That fails in
+two ways:
+
+*   GitHub gives workflows started by Dependabot only the repository's
+    *Dependabot secrets*, never its Actions secrets, also when a person runs
+    them again. A CI job that needs an Actions secret fails there. A second
+    copy of every secret would fix that, but it is more to maintain.
+*   Dependabot makes no PR when another package pins the vulnerable one to a
+    release line without a fix. Nobody then works on that ID.
+
+A PR from vuln-bot runs CI with the Actions secrets. Dependabot stays useful as
+the deterministic first pass that Alternative S wanted from Renovate, for the
+IDs it reports.
+
+**The plan stage** (`src/stages/dependabot-updates.ts`), with
+`vulnBot.dependabot`:
+
+1.  Reads the open PRs that pass V-2, and the packages their commit messages
+    name. The messages only find candidates: a PR can update a second release
+    line of the package that its message does not mention.
+2.  For each ID, merges its candidates into a temporary index of the scanned
+    commit, never into the working tree. It then reads every resolved version
+    of the package from the manifest. The ID is taken when none is left in the
+    alerts' vulnerable ranges.
+3.  After planning, merges the changes of all taken IDs into one patch in
+    `plan.json`. When two conflict, the later ID goes to the agent, or waits
+    for a later run when it is below the threshold.
+4.  Reads Dependabot's errors for the IDs that are left (V-4).
+
+Merges are three-way: two Dependabot PRs often carry the same unrelated
+clean-up of a lockfile, which a plain `git apply` refuses the second time.
+
+**What it can check:** `package-lock.json` and `npm-shrinkwrap.json` (lockfile
+version 2 or later), and `go.mod` without a `replace` for the module. An ID in
+any other manifest goes to the agent, and so does one for which Mend names a
+library that Dependabot does not.
+
+**The fix stage** applies the patch before anything else and starts the agent
+only for the rest. When the agent has finished, it checks the versions again,
+because a package manager may undo a change. **The publish stage** treats these
+IDs as it treats image tags that plain code set (I-14): they count even when
+the agent's session failed, and the version must be the one the plan checked.
+
+Dependabot's own PRs stay open, with a red CI, until vuln-bot's PR is merged.
+Dependabot then closes them, because the update is no longer needed.
 
 ### Image findings (amendment, I-1 to I-14)
 
@@ -1503,7 +1559,8 @@ moved after that is caught by the next night's scan (CUJ 3).
 *   **Cons**: Both read GitHub's advisory database or OSV, not Mend, so their
     list of vulnerabilities differs from the compliance list.
 *   **Reason for Rejection**: Compliance is measured against Mend. Dependabot
-    stays for GitHub Actions updates only (U-8).
+    stays for GitHub Actions updates only (U-8). Amended by V-1: where
+    Dependabot has made a change, vuln-bot uses it.
 
 #### Alternative C: Plain code chooses the versions, and the agent handles only hard cases
 
@@ -1686,8 +1743,8 @@ moved after that is caught by the next night's scan (CUJ 3).
 *   **Pros**: One list, and GitHub links the PRs to the alerts.
 *   **Cons**: The API can list, dismiss and assign Dependabot alerts, but not
     create them or set their PR.
-*   **Reason for Rejection**: Not possible (T-4 uses Dependabot where it has an
-    alert).
+*   **Reason for Rejection**: Not possible (V-5 uses the Dependabot alert
+    where there is one).
 
 #### Alternative Z: Keep attempts in the alert, or in one state issue
 

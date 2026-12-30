@@ -117,6 +117,42 @@ export const ImageInfo = Type.Object(
 );
 export type ImageInfo = Static<typeof ImageInfo>;
 
+/** One Dependabot alert as a check: the package's versions in this range are vulnerable in this manifest. */
+export const VulnerableRange = Type.Object({ package: Type.String({ minLength: 1 }), manifest: Type.String({ minLength: 1 }), range: Type.String({ minLength: 1 }) }, { additionalProperties: false });
+export type VulnerableRange = Static<typeof VulnerableRange>;
+
+/** Dependabot's own change for an ID, checked on the scanned commit (V-1, V-2). */
+export const DependabotUpdate = Type.Object(
+  {
+    prs: Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1 }),
+    /** The vulnerable versions before, and every version of the packages after. */
+    from: Type.String(),
+    to: Type.String({ minLength: 1 }),
+    files: Type.Array(Type.String()),
+  },
+  { additionalProperties: false },
+);
+export type DependabotUpdate = Static<typeof DependabotUpdate>;
+
+/**
+ * Dependabot's part of a finding (S-3): `alerts` are the alerts' URLs, and
+ * `alone` is true when Mend does not report the ID.
+ */
+export const DependabotInfo = Type.Object(
+  {
+    alerts: Type.Array(Type.String()),
+    alone: Type.Boolean(),
+    /** What must be gone for the ID to be fixed. Missing when the alerts do not say, or Mend names a library they do not. */
+    vulnerable: Type.Optional(Type.Array(VulnerableRange)),
+    /** Set when plain code makes the change from Dependabot's PRs. */
+    update: Type.Optional(DependabotUpdate),
+    /** Why Dependabot could not make the change, in its own words (V-4). */
+    error: Type.Optional(Type.String()),
+  },
+  { additionalProperties: false },
+);
+export type DependabotInfo = Static<typeof DependabotInfo>;
+
 export const Finding = Type.Object(
   {
     id: Type.String({ minLength: 1 }),
@@ -129,8 +165,8 @@ export const Finding = Type.Object(
     fix: Fix,
     /** Set when the finding is a shipped image version rather than a Mend vulnerability. */
     image: Type.Optional(ImageInfo),
-    /** Set when Dependabot reports the ID; `alone` when Mend does not (S-3). `alerts` are their URLs. */
-    dependabot: Type.Optional(Type.Object({ alerts: Type.Array(Type.String()), alone: Type.Boolean() }, { additionalProperties: false })),
+    /** Set when Dependabot reports the ID. */
+    dependabot: Type.Optional(DependabotInfo),
   },
   { additionalProperties: false },
 );
@@ -231,6 +267,8 @@ export const Plan = Type.Object(
     scanSha: Sha,
     tracker: Tracker,
     fix: Type.Object({ ids: Type.Array(Type.String()), findings: Type.Array(Finding) }, { additionalProperties: false }),
+    /** The Dependabot updates of the fix work as one patch, for the fix stage to apply (V-1). */
+    dependabotPatch: Type.Optional(Type.String()),
     issueNumbers: Type.Record(Type.String(), Type.Integer({ minimum: 1 })),
     /** Code scanning alert per ID, with the `alerts` tracker. */
     alertNumbers: Type.Optional(Type.Record(Type.String(), Type.Integer({ minimum: 1 }))),

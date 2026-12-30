@@ -67,12 +67,25 @@ describe("planAlerts", () => {
     assert.deepEqual(plan({ prs: [pr({ ids: [], run: "" })], attempts: { "CVE-1": attempt({ outcome: "pr-opened", pr: 5, fixText: "a 1" }) } }).fix.ids, []);
   });
 
-  test("notes: conflicting, unknown, and obsolete open PRs; an ID left to Dependabot is still reported", () => {
+  test("notes: conflicting, unknown, and obsolete open PRs; an ID its Dependabot alert tracks is still reported", () => {
     const p = plan({
       findings: [finding(), finding("CVE-2", { dependabot: { alerts: [], alone: false } })],
       prs: [pr({ mergeable: "CONFLICTING" }), pr({ number: 6, ids: ["CVE-9"] }), pr({ number: 7, ids: ["CVE-2"], mergeable: "UNKNOWN" }), pr({ number: 8, ids: ["CVE-9"], state: "CLOSED" })],
     });
     assert.deepEqual(p.notes, [{ pr: 7, note: "merge-state-unknown" }, { pr: 6, note: "obsolete" }, { pr: 5, note: "conflicting" }]);
-    assert.deepEqual(p.leftToDependabot.map((f) => f.id), ["CVE-2"]);
+    assert.deepEqual(p.trackedByDependabot.map((f) => f.id), ["CVE-2"]);
+  });
+
+  test("V-5: an ID with a Dependabot alert is fix work, and is not uploaded", () => {
+    const p = plan({ findings: [finding("CVE-1", { dependabot: { alerts: [], alone: true } }), finding("CVE-2")] });
+    assert.deepEqual(p.fix.ids, ["CVE-1", "CVE-2"]);
+    assert.deepEqual(p.tracked.map((t) => t.finding.id), ["CVE-2"]);
+    assert.deepEqual(plan({ findings: [finding("CVE-1", { dependabot: { alerts: [], alone: true } })], attempts: { "CVE-1": attempt() } }).fix.ids, [], "attempts block it as they do any other ID");
+  });
+
+  test("V-3: below the threshold, only an ID that Dependabot's PR fixes is fix work", () => {
+    const update = { prs: [9], from: "1", to: "2", files: ["package-lock.json"] };
+    const low = (id: string, over: object) => finding(id, { severity: "low", dependabot: { alerts: [], alone: true, ...over } });
+    assert.deepEqual(plan({ findings: [low("CVE-1", { update }), low("CVE-2", {})] }).fix.ids, ["CVE-1"]);
   });
 });

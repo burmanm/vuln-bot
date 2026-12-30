@@ -9,9 +9,10 @@ import { decodeIssueMarker, encodeIssueMarker, encodePrMarker } from "../core/ma
 import { RETRY_LABEL } from "../core/render.ts";
 import type { Plan } from "../core/schemas.ts";
 import { FakeGitHub } from "../github/fake.ts";
-import { writeFiles } from "../testing/git-repo.ts";
-import { alert } from "../testing/dependabot.ts";
+import { alert, bumpMessage, lockfile } from "../testing/dependabot.ts";
+import { makeRepo, writeFiles } from "../testing/git-repo.ts";
 import { type FakeImageTools, fakeImageTools } from "../testing/image-tools.ts";
+import { git, makePatch } from "./patch.ts";
 import { runPlanStage } from "./plan.ts";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "..", "sources", "fixtures");
@@ -301,19 +302,139 @@ describe("the plan stage with the alerts tracker", () => {
     assert.deepEqual(s.plan().fix.ids, [GUAVA]);
   });
 
-  test("T-4: an ID with a Dependabot alert is left to Dependabot, also when Mend reports it", async () => {
+  test("V-5: an ID with a Dependabot alert is not uploaded, and is fix work, also when Mend reports it", async () => {
     const s = withAlerts({ dependabot: true });
     s.gh.dependabotAlerts = [alert({ cve: "CVE-2026-1" }), alert({ cve: GUAVA, pkg: "com.google.guava:guava", version: "33.4.8-jre", patched: "33.7.2" })];
     assert.equal(await s.run(), 0, s.err.join(""));
     assert.deepEqual(alerts(s.gh), [`1 ${JACKSON} open`]);
-    assert.deepEqual(s.plan().fix.ids, [JACKSON]);
-    assert.deepEqual(s.record().leftToDependabot, ["CVE-2026-1", GUAVA]);
-    assert.match(readFileSync(s.env.GITHUB_STEP_SUMMARY!, "utf8"), /left to Dependabot/);
+    assert.deepEqual(s.plan().fix.ids, ["CVE-2026-1", GUAVA, JACKSON]);
+    assert.equal(s.plan().dependabotPatch, undefined);
+    assert.deepEqual(s.record().trackedByDependabot, ["CVE-2026-1", GUAVA]);
+    assert.match(readFileSync(s.env.GITHUB_STEP_SUMMARY!, "utf8"), /tracked by its Dependabot alert/);
 
-    // Dependabot's alert closes, but Mend still reports the ID: vuln-bot takes it over.
+    // Dependabot's alert closes, but Mend still reports the ID: it gets a code scanning alert.
     s.gh.dependabotAlerts = [];
     assert.equal(await s.run(), 0);
-    assert.deepEqual(s.plan().fix.ids, [GUAVA, JACKSON]);
+    assert.deepEqual(alerts(s.gh), [`1 ${JACKSON} open`, `2 ${GUAVA} open`]);
+  });
+
+  describe("with Dependabot's PRs", () => {
+    const LOCK = "ui/package-lock.json";
+    const BEFORE = { "a/node_modules/semver": "7.8.5", pinned: "1.3.0", semver: "6.1.0", tail: "1.0.0" };
+    const SEMVER = [
+      alert({ number: 11, cve: "CVE-2026-7", severity: "low", range: ">= 7.0.0, < 7.8.6" }),
+      alert({ number: 12, cve: "CVE-2026-7", severity: "low", version: "6.1.0", patched: "6.1.1", range: ">= 6.0.0, < 6.1.1" }),
+    ];
+    const PINNED = alert({ number: 13, cve: "CVE-2026-8", pkg: "pinned", version: "1.3.0", patched: "2.0.1", range: ">= 1.0.0, < 2.0.1" });
+
+    function withPrs(before: Record<string, string> = BEFORE) {
+      const repo = makeRepo({ [LOCK]: lockfile(before), "ui/package.json": "{}\n" });
+      const s = withAlerts({ dependabot: true }, ["--checkout", repo.dir, "--sha", repo.sha]);
+      const bump = (after: Record<string, string>, message: string, over: { author?: string; verified?: boolean; from?: Record<string, string> } = {}) => {
+        const base = makeRepo({ [LOCK]: lockfile(over.from ?? before) });
+        writeFiles(base.dir, { [LOCK]: lockfile(after) });
+        const diff = makePatch(base.dir, base.sha).patch;
+        return s.gh.addPull({ head: `dependabot/npm_and_yarn/ui/${s.gh.pulls.length}`, body: "", author: "dependabot[bot]", commits: [{ author: over.author ?? "dependabot[bot]", verified: over.verified ?? true, message }], diff });
+      };
+      const status = () => git(repo.dir, ["status", "--porcelain"]).stdout;
+      return { ...s, bump, status, repo };
+    }
+    const AFTER = { ...BEFORE, "a/node_modules/semver": "7.8.6", semver: "6.1.1" };
+
+    test("V-1 to V-3: a PR that clears every alert of an ID is taken at any severity, without touching the checkout", async () => {
+      const s = withPrs();
+      s.gh.dependabotAlerts = SEMVER;
+      // The message names one of the two release lines, as Dependabot's do.
+      const pr = s.bump(AFTER, bumpMessage(["semver", "7.8.6"]));
+      assert.equal(await s.run(), 0, s.err.join(""));
+      const f = s.plan().fix.findings.find((x) => x.id === "CVE-2026-7")!;
+      assert.deepEqual(f.dependabot!.update, { prs: [pr.number], from: "6.1.0, 7.8.5", to: "6.1.1, 7.8.6", files: [LOCK] });
+      assert.match(s.plan().dependabotPatch!, /\+ {6}"version": "7\.8\.6"/);
+      assert.equal(s.status(), "");
+      assert.match(readFileSync(s.env.GITHUB_STEP_SUMMARY!, "utf8"), /fixes it, no agent needed/);
+    });
+
+    test("V-2: a PR that leaves a vulnerable version is not used", async () => {
+      const s = withPrs();
+      s.gh.dependabotAlerts = SEMVER.map((a) => ({ ...a, security_vulnerability: { ...(a.security_vulnerability as object), severity: "high" } }));
+      s.bump({ ...AFTER, semver: "6.1.0" }, bumpMessage(["semver", "7.8.6"]));
+      assert.equal(await s.run(), 0, s.err.join(""));
+      assert.ok(s.plan().fix.ids.includes("CVE-2026-7"), "it goes to the agent");
+      assert.equal(s.plan().dependabotPatch, undefined);
+      assert.match(s.record().dependabotUpdates.notes["CVE-2026-7"], /it leaves 6\.1\.0/);
+    });
+
+    test("V-2: a PR that someone else pushed to, an unsigned commit, and a PR that is not Dependabot's are not used", async () => {
+      const s = withPrs();
+      s.gh.dependabotAlerts = SEMVER;
+      s.bump(AFTER, bumpMessage(["semver", "7.8.6"]), { author: "mallory" });
+      s.bump(AFTER, bumpMessage(["semver", "7.8.6"]), { verified: false });
+      s.bump(AFTER, bumpMessage(["semver", "7.8.6"])).author = "mallory";
+      s.bump(AFTER, bumpMessage(["semver", "7.8.6"])).fork = "mallory/r";
+      assert.equal(await s.run(), 0, s.err.join(""));
+      assert.ok(!s.plan().fix.ids.includes("CVE-2026-7"));
+      assert.ok(!s.gh.requests.some((r) => r.accept === "application/vnd.github.diff"));
+    });
+
+    test("two PRs that change the same lines: the first is taken, the other ID goes to the agent, or waits below the threshold", async () => {
+      for (const severity of ["high", "low"]) {
+        const s = withPrs();
+        s.gh.dependabotAlerts = [...SEMVER, alert({ number: 14, cve: "CVE-2026-9", severity, pkg: "tail", version: "1.0.0", patched: "1.0.1", range: "< 1.0.1" })];
+        s.bump(AFTER, bumpMessage(["semver", "7.8.6"]));
+        s.bump({ ...BEFORE, semver: "6.1.2", tail: "1.0.1" }, bumpMessage(["tail", "1.0.1"]));
+        assert.equal(await s.run(), 0, s.err.join(""));
+        const tail = s.plan().fix.findings.find((f) => f.id === "CVE-2026-9");
+        assert.equal(tail?.id, severity === "high" ? "CVE-2026-9" : undefined);
+        assert.equal(tail?.dependabot!.update, undefined);
+        assert.match(s.record().droppedUpdates["CVE-2026-9"], /does not apply together/);
+        assert.doesNotMatch(s.plan().dependabotPatch!, /1\.0\.1/);
+      }
+    });
+
+    test("two PRs with the same unrelated clean-up of the lockfile are both taken", async () => {
+      const before = { "a/node_modules/semver": "7.8.5", clean: "1.0.0", mid1: "1.0.0", mid2: "1.0.0", tail: "1.0.0" };
+      const base = { ...before, clean: "1.0.1" };
+      const t = withPrs(before);
+      t.gh.dependabotAlerts = [SEMVER[0], alert({ number: 14, cve: "CVE-2026-9", pkg: "tail", version: "1.0.0", patched: "1.0.1", range: "< 1.0.1" })];
+      t.bump({ ...base, "a/node_modules/semver": "7.8.6" }, bumpMessage(["semver", "7.8.6"]));
+      t.bump({ ...base, tail: "1.0.1" }, bumpMessage(["tail", "1.0.1"]));
+      assert.equal(await t.run(), 0, t.err.join(""));
+      assert.equal(t.record().droppedUpdates, undefined);
+      const taken = t.plan().fix.findings.filter((f) => f.dependabot?.update !== undefined).map((f) => f.id);
+      assert.deepEqual(taken, ["CVE-2026-7", "CVE-2026-9"]);
+      assert.equal(t.plan().dependabotPatch!.match(/^\+ +"version"/gm)!.length, 3);
+    });
+
+    test("a diff that no longer applies is not used", async () => {
+      const s = withPrs();
+      s.gh.dependabotAlerts = [PINNED];
+      s.bump({ ...BEFORE, pinned: "2.0.1" }, bumpMessage(["pinned", "2.0.1"]), { from: { ...BEFORE, pinned: "1.2.0" } });
+      assert.equal(await s.run(), 0, s.err.join(""));
+      assert.match(s.record().dependabotUpdates.notes["CVE-2026-8"], /does not apply to the scanned commit/);
+    });
+
+    test("V-4: the agent gets Dependabot's error; without it the run goes on", async () => {
+      const s = withPrs();
+      s.gh.dependabotAlerts = [PINNED];
+      s.gh.dependabotErrors.set(13, { title: "Dependabot cannot update pinned", body: "parent requires pinned@^1" });
+      assert.equal(await s.run(), 0, s.err.join(""));
+      assert.equal(s.plan().fix.findings.find((f) => f.id === "CVE-2026-8")!.dependabot!.error, "Dependabot cannot update pinned: parent requires pinned@^1");
+
+      s.gh.faults.push({ method: "POST", path: /graphql$/, status: 403, body: { message: "Resource not accessible by integration" } });
+      assert.equal(await s.run(), 0);
+      assert.ok(s.plan().fix.ids.includes("CVE-2026-8"));
+      assert.match(s.record().dependabotErrors, /not accessible/);
+    });
+
+    test("PRs that cannot be read: the agent does the work", async () => {
+      const s = withPrs();
+      s.gh.dependabotAlerts = [PINNED];
+      s.bump({ ...BEFORE, pinned: "2.0.1" }, bumpMessage(["pinned", "2.0.1"]));
+      s.gh.faults.push({ method: "GET", path: /pulls\/\d+\/commits$/, status: 403, body: { message: "no" } });
+      assert.equal(await s.run(), 0, s.err.join(""));
+      assert.ok(s.plan().fix.ids.includes("CVE-2026-8"));
+      assert.match(s.err.join(""), /Dependabot's PRs cannot be used/);
+    });
   });
 
   test("T-5: a dismissed alert stays dismissed and is no fix work; reopened, it is", async () => {

@@ -78,7 +78,7 @@ export async function trackWithAlerts(a: AlertsInput, ctx: StageContext, record:
   record.attempts = attempts;
   record.prs = prs;
   record.dismissed = [...dismissed];
-  record.leftToDependabot = plan.leftToDependabot.map((f) => f.id);
+  record.trackedByDependabot = plan.trackedByDependabot.map((f) => f.id);
   record.fixReasons = plan.fixReasons;
 
   const sarif = toSarif(plan.tracked, { prBase: `${repoUrlOf(ctx.env, a.repoName)}/pull/` });
@@ -104,7 +104,7 @@ export async function trackWithAlerts(a: AlertsInput, ctx: StageContext, record:
   const row = (id: string, severity: string, action: string, outcome: string, reason: string): SummaryRow => ({ id, severity, ...(alertNumbers[id] !== undefined ? { issue: alertNumbers[id] } : {}), action, outcome, reason });
   const rows = [
     ...plan.tracked.map(({ finding: f }) => row(f.id, f.severity, "alert", uploaded, plan.fixReasons[f.id] ?? "")),
-    ...plan.leftToDependabot.map((f) => row(f.id, f.severity, "none", "left to Dependabot", f.fix.text === "" ? "it has a Dependabot alert, which names no patched version" : `it has a Dependabot alert; fix: ${f.fix.text}`)),
+    ...plan.trackedByDependabot.map((f) => row(f.id, f.severity, "none", "tracked by its Dependabot alert", plan.fixReasons[f.id] ?? "")),
   ];
   return { plan, alertNumbers, rows, ...(failure !== undefined ? { failure } : {}) };
 }

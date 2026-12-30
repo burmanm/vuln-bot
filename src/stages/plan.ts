@@ -7,7 +7,8 @@
  * 2. An unusable report changes nothing and fails the run (CUJ 6). With
  *    `vulnBot.dependabot`, the open Dependabot alerts are read too (S-3), and
  *    with `--images` the shipped images are scanned; either one being
- *    unusable counts the same (I-1).
+ *    unusable counts the same (I-1). Dependabot's open PRs are tried on the
+ *    scanned commit: an ID they fix needs no agent (V-1).
  * 3. Unless the mode is `dry-run`, the actions are carried out in order:
  *    labels; opens, reopens and updates; closes; recorded attempts. A failed
  *    write is recorded and the stage goes on; it then exits 1, so the fix
@@ -22,7 +23,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type Action, plan, type PlanResult } from "../core/planner.ts";
 import type { SummaryRow } from "../core/render.ts";
-import { type Finding, type Plan, type ScanResult } from "../core/schemas.ts";
+import { type Finding, type Plan, type ScanResult, type Severity, type UsableScan } from "../core/schemas.ts";
 import { type Options, readAgentConfig, type Settings, UsageError } from "../config.ts";
 import { clientFromEnv } from "../github/client.ts";
 import { Repo, type RepoIssue } from "../github/repo.ts";
@@ -32,6 +33,7 @@ import { type ImageTools, imageTools } from "../sources/image-tools.ts";
 import { scanImages } from "../sources/images.ts";
 import { readMend } from "../sources/mend.ts";
 import { errorText, runIdOf, type StageContext } from "./context.ts";
+import { combineUpdates, findUpdates, type FoundUpdates, withErrors } from "./dependabot-updates.ts";
 import { trackWithAlerts } from "./plan-alerts.ts";
 
 export interface ActionResult {
@@ -77,6 +79,43 @@ async function readScan(o: Options & { report: string; sha: string }, settings: 
   record.images = { scanned: images.images, skipped: images.skipped };
   return { ...mend, findings: [...findings, ...images.findings] };
 }
+
+/** Mark the IDs that Dependabot's open PRs fix. Without them the agent does the work, so a failed read is only recorded. */
+async function markUpdates(o: { checkout: string; sha: string }, scan: UsableScan, repo: Repo, ctx: StageContext, record: Record<string, unknown>): Promise<FoundUpdates["diffs"]> {
+  try {
+    const found = await findUpdates(repo, o.checkout, o.sha, scan.findings);
+    scan.findings = scan.findings.map((f) => {
+      const update = found.updates.get(f.id);
+      return update === undefined ? f : { ...f, dependabot: { ...f.dependabot!, update } };
+    });
+    record.dependabotUpdates = { updates: Object.fromEntries(found.updates), notes: found.notes };
+    for (const [id, note] of Object.entries(found.notes)) ctx.io.stderr(`vuln-bot: ${id}: ${note}\n`);
+    return found.diffs;
+  } catch (e) {
+    record.dependabotUpdates = { error: errorText(e) };
+    ctx.io.stderr(`vuln-bot: Dependabot's PRs cannot be used, so its alerts are left for the agent: ${errorText(e)}\n`);
+    return new Map();
+  }
+}
+
+/** The fix work with its Dependabot updates as one patch, and Dependabot's errors for the IDs left to the agent. */
+async function prepareFix(o: { checkout: string; sha: string; severity: Severity }, fix: readonly Finding[], diffs: FoundUpdates["diffs"], repo: Repo, ctx: StageContext, record: Record<string, unknown>): Promise<Pick<Plan, "fix" | "dependabotPatch">> {
+  const combined = combineUpdates(o.checkout, o.sha, fix, diffs, o.severity);
+  if (Object.keys(combined.dropped).length > 0) record.droppedUpdates = combined.dropped;
+  let findings = combined.findings;
+  if (findings.some((f) => f.dependabot !== undefined && f.dependabot.update === undefined)) {
+    try {
+      findings = withErrors(findings, await repo.dependabotErrors());
+    } catch (e) {
+      record.dependabotErrors = errorText(e);
+      ctx.io.stderr(`vuln-bot: Dependabot's errors cannot be read, so the agent works without them: ${errorText(e)}\n`);
+    }
+  }
+  return { fix: { ids: findings.map((f) => f.id), findings }, ...(combined.patch !== "" ? { dependabotPatch: combined.patch } : {}) };
+}
+
+/** Why an ID is fix work, and who makes the change when that is Dependabot. */
+const fixReason = (f: Finding, reason: string | undefined): string => `${reason ?? ""}${f.dependabot?.update !== undefined ? `; Dependabot's PR ${f.dependabot.update.prs.join(", ")} fixes it, no agent needed` : ""}`;
 
 export async function runPlanStage(o: Options, ctx: StageContext, tools: ImageTools = imageTools(ctx.env)): Promise<number> {
   const { env, io } = ctx;
@@ -125,9 +164,11 @@ export async function runPlanStage(o: Options, ctx: StageContext, tools: ImageTo
     return finish(1, { title: "vuln-bot plan: the scan is not usable", message: `${scan.reason}. No ${settings.tracker === "alerts" ? "alert" : "issue"} was changed.`, rows: [] });
   }
   record.scan = { sha: scan.sha, reportDigest: scan.reportDigest, trees: scan.trees, ids: scan.findings.map((f) => `${f.id} (${f.severity})`) };
-  record.findings = scan.findings;
 
   const repo = openRepo();
+  const at = { checkout: o.checkout, sha: scan.sha, severity: o.severity };
+  const diffs: FoundUpdates["diffs"] = settings.dependabot ? await markUpdates(at, scan, repo, ctx, record) : new Map();
+  record.findings = scan.findings;
   const file = planPath({ ...o, runsDir });
   const writePlan = (p: Plan) => {
     mkdirSync(dirname(file), { recursive: true });
@@ -140,10 +181,11 @@ export async function runPlanStage(o: Options, ctx: StageContext, tools: ImageTo
 
   if (settings.tracker === "alerts") {
     const t = await trackWithAlerts({ scan, repo, repoName, mode, severity: o.severity, imageSeverity, retry: o.retry, runsDir, ...(o.ids !== undefined ? { onlyIds: o.ids } : {}) }, ctx, record);
-    const has = writePlan({ run, mode, scanSha: scan.sha, tracker: "alerts", fix: t.plan.fix, issueNumbers: {}, alertNumbers: t.alertNumbers, retryLabelSeen: [] });
-    io.stderr(`vuln-bot: ${scan.findings.length} findings, ${t.plan.tracked.length} tracked, ${t.plan.leftToDependabot.length} left to Dependabot, fix work: ${t.plan.fix.ids.join(", ") || "none"}\n`);
+    const work = await prepareFix(at, t.plan.fix.findings, diffs, repo, ctx, record);
+    const has = writePlan({ run, mode, scanSha: scan.sha, tracker: "alerts", ...work, issueNumbers: {}, alertNumbers: t.alertNumbers, retryLabelSeen: [] });
+    io.stderr(`vuln-bot: ${scan.findings.length} findings, ${t.plan.tracked.length} tracked, ${t.plan.trackedByDependabot.length} tracked by Dependabot alerts, fix work: ${work.fix.ids.join(", ") || "none"}\n`);
     const prs = (note: string) => t.plan.notes.flatMap((n) => (n.note === note ? [n.pr] : []));
-    const fixRows = t.plan.fix.findings.map((f) => ({ id: f.id, severity: f.severity, ...(t.alertNumbers[f.id] !== undefined ? { issue: t.alertNumbers[f.id]! } : {}), action: "fix", outcome: has ? "planned" : "skipped", reason: t.plan.fixReasons[f.id] ?? "" }));
+    const fixRows = work.fix.findings.map((f) => ({ id: f.id, severity: f.severity, ...(t.alertNumbers[f.id] !== undefined ? { issue: t.alertNumbers[f.id]! } : {}), action: "fix", outcome: has ? "planned" : "skipped", reason: fixReason(f, t.plan.fixReasons[f.id]) }));
     return finish(t.failure !== undefined ? 1 : 0, {
       title: `vuln-bot plan (${mode})`,
       ...(t.failure !== undefined ? { message: `The alerts could not be updated, so this run stops here: ${t.failure}` } : {}),
@@ -172,13 +214,13 @@ export async function runPlanStage(o: Options, ctx: StageContext, tools: ImageTo
   const failed = results.filter((r) => r.outcome === "failed");
 
   // An ID whose issue could not be opened has no issue to record on: no fix work for it.
-  const fixFindings: Finding[] = result.fix.findings.filter((f) => mode === "dry-run" || Object.hasOwn(issueNumbers, f.id));
+  const work = await prepareFix(at, result.fix.findings.filter((f) => mode === "dry-run" || Object.hasOwn(issueNumbers, f.id)), diffs, repo, ctx, record);
   const planFile: Plan = {
     run,
     mode,
     scanSha: scan.sha,
     tracker: "issues",
-    fix: { ids: fixFindings.map((f) => f.id), findings: fixFindings },
+    ...work,
     issueNumbers,
     retryLabelSeen: result.retryLabelSeen,
   };
@@ -191,8 +233,9 @@ export async function runPlanStage(o: Options, ctx: StageContext, tools: ImageTo
     if (r.kind === "ensure-labels" && r.outcome !== "failed") continue;
     rows.push({ id: r.id ?? "", severity: r.id !== undefined ? (severities.get(r.id) ?? "") : "", ...(r.issue !== undefined ? { issue: r.issue } : {}), action: r.kind, outcome: r.outcome, reason: r.error !== undefined ? `${r.reason}: ${r.error}` : r.reason });
   }
-  for (const id of planFile.fix.ids) {
-    rows.push({ id, severity: severities.get(id) ?? "", ...(issueNumbers[id] !== undefined ? { issue: issueNumbers[id] } : {}), action: "fix", outcome: hasFixWork ? "planned" : "skipped", reason: result.fixReasons[id] ?? "" });
+  for (const f of planFile.fix.findings) {
+    const id = f.id;
+    rows.push({ id, severity: f.severity, ...(issueNumbers[id] !== undefined ? { issue: issueNumbers[id] } : {}), action: "fix", outcome: hasFixWork ? "planned" : "skipped", reason: fixReason(f, result.fixReasons[id]) });
   }
   const notes = (note: string) => result.actions.flatMap((a) => (a.kind === "note-pr" && a.note === note ? [a.pr] : []));
   return finish(failed.length > 0 ? 1 : 0, {

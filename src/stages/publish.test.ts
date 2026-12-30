@@ -34,6 +34,7 @@ interface Setup {
   issueNumbersOverride?: (n: Record<string, number>) => Record<string, number>;
   agentSettings?: unknown;
   tracker?: "issues" | "alerts";
+  findings?: Finding[];
 }
 
 function setup(o: Setup = {}) {
@@ -65,8 +66,8 @@ function setup(o: Setup = {}) {
     mode: "full",
     scanSha: sha,
     tracker: o.tracker ?? "issues",
-    ...(o.tracker === "alerts" ? { alertNumbers: { "CVE-1": 71, "CVE-2": 72 } } : {}),
-    fix: { ids, findings: [F1, F2].filter((f) => ids.includes(f.id)) },
+    ...(o.tracker === "alerts" ? { alertNumbers: Object.fromEntries([["CVE-1", 71], ["CVE-2", 72]].filter(([id]) => !o.findings?.some((f) => f.id === id && f.dependabot !== undefined))) } : {}),
+    fix: { ids, findings: (o.findings ?? [F1, F2]).filter((f) => ids.includes(f.id)) },
     issueNumbers: o.tracker === "alerts" ? {} : o.issueNumbersOverride ? o.issueNumbersOverride(numbers) : numbers,
     retryLabelSeen: o.retryLabelSeen ?? ["CVE-1"],
   };
@@ -279,6 +280,26 @@ describe("the publish stage", { timeout: 60_000 }, () => {
     const s = setup({ mode: "issues" });
     assert.equal(await s.run(), 0);
     assert.deepEqual(s.gh.requests, []);
+  });
+});
+
+describe("Dependabot's changes", () => {
+  const taken: Finding = { ...F1, severity: "low", dependabot: { alerts: ["https://elsewhere.test/x/security/dependabot/8"], alone: true, update: { prs: [42], from: "7.8.5", to: "7.8.6", files: ["ui/package-lock.json"] } } };
+  const done = (to = "7.8.6") => ({ ...entry("CVE-1", "fixed"), to });
+  const outcomes = (session: Partial<Session>, results: FixResult["results"]) =>
+    decideOutcomes(["CVE-1", "CVE-2"], { session: { ...FINISHED, ...session }, result: { results }, patch: "diff" }, () => ({ ok: true }), [taken, F2]).map((x) => x.outcome);
+
+  test("V-1: it counts when the agent's session failed on another ID", () => assert.deepEqual(outcomes({ endedBy: "cancelled" }, [done()]), ["pr-opened", "timed-out"]));
+  test("another version than the plan checked: everything is refused", () => assert.deepEqual(outcomes({}, [done("7.8.7")]), ["refused", "refused"]));
+
+  test("the PR body names Dependabot's PRs, and links the alert on this repository", async () => {
+    const s = setup({ tracker: "alerts", mode: "dry-run", findings: [taken, F2], result: { results: [done(), entry("CVE-2", "fixed")] } });
+    assert.equal(await s.run(), 0, s.err.join(""));
+    const body = s.record().prBody as string;
+    assert.match(body, /changes from #42, which Dependabot can close/);
+    assert.match(body, /\[alert\]\(https:\/\/github\.com\/o\/r\/security\/dependabot\/8\)/);
+    assert.match(body, /### Notes\n/);
+    assert.doesNotMatch(body, /elsewhere/);
   });
 });
 

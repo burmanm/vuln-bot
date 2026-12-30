@@ -47,10 +47,10 @@ export interface PrNote {
 export interface AlertPlan {
   /** What to upload: every finding at or above its threshold that Dependabot does not track. */
   tracked: TrackedFinding[];
-  /** Findings with an open Dependabot alert (T-4). */
-  leftToDependabot: Finding[];
+  /** Findings whose open Dependabot alert tracks them, so that they are not uploaded (V-5). */
+  trackedByDependabot: Finding[];
   fix: { ids: string[]; findings: Finding[] };
-  /** Why each tracked ID is or is not fix work. */
+  /** Why each reported ID is or is not fix work. */
   fixReasons: Record<string, string>;
   notes: PrNote[];
 }
@@ -94,19 +94,17 @@ export function planAlerts(input: AlertPlanInput): AlertPlan {
     for (const id of new Set([...pr.ids, ...recorded].map(canonicalId))) prsOf.set(id, [...(prsOf.get(id) ?? []), pr]);
   }
 
-  const reported = scan.findings.map((f) => ({ ...f, id: canonicalId(f.id) })).filter((f) => atLeast(f.severity, isImageId(f.id) ? (config.imageSeverity ?? config.severity) : config.severity));
-  const out: AlertPlan = { tracked: [], leftToDependabot: [], fix: { ids: [], findings: [] }, fixReasons: {}, notes: [] };
+  // V-3: a change Dependabot has already made needs no agent, so it is taken at any severity.
+  const reported = scan.findings.map((f) => ({ ...f, id: canonicalId(f.id) })).filter((f) => f.dependabot?.update !== undefined || atLeast(f.severity, isImageId(f.id) ? (config.imageSeverity ?? config.severity) : config.severity));
+  const out: AlertPlan = { tracked: [], trackedByDependabot: [], fix: { ids: [], findings: [] }, fixReasons: {}, notes: [] };
   for (const f of reported.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
-    if (f.dependabot !== undefined) {
-      out.leftToDependabot.push(f);
-      continue;
-    }
     // An open PR covers the ID even when a later one was closed.
     const prs = prsOf.get(f.id) ?? [];
     const pr = prs.find((p) => p.state === "OPEN") ?? prs[0];
     const last = lastAttempt(f, pr, Object.hasOwn(attempts, f.id) ? attempts[f.id] : undefined);
     const { fix, reason, status } = decide(f, pr, last);
-    out.tracked.push({ finding: f, status });
+    if (f.dependabot !== undefined) out.trackedByDependabot.push(f);
+    else out.tracked.push({ finding: f, status });
     out.fixReasons[f.id] = reason;
     if (fix) {
       out.fix.ids.push(f.id);

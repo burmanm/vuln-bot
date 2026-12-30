@@ -5,7 +5,7 @@
     with image findings (I-1 to I-14), and on 2026-12-29 with Dependabot
     alerts and two settings (S-1 to S-4), and on 2026-12-30 with code scanning
     alerts as a tracker (T-1 to T-8) and Dependabot's PRs as the first pass
-    (V-1 to V-5).
+    (V-1 to V-5), and checks of the agent's work (W-1 to W-5).
 *   **Date:** 2026-11-27
 
 --------------------------------------------------------------------------------
@@ -308,6 +308,11 @@ For the image amendment:
 | V-3 | With `alerts`, an ID that a Dependabot PR fixes is fix work at any severity, because it costs no agent run. The threshold still decides what the agent gets. | Dependabot amendment |
 | V-4 | When Dependabot could not make the update, its error goes into the agent's prompt, as data. If it cannot be read, the agent works without it. | Dependabot amendment |
 | V-5 | With `alerts`, the Dependabot alert keeps tracking its ID: there is no code scanning alert for it, but it is fix work like any other ID. Replaces T-4. | user, 2026-12-30 |
+| W-1 | `vulnBot.checks` lists commands of the repository that must pass on a change, such as a production build. Plain code runs them in the fix job, on every part of the change. It does not rely on the agent's word. | user, 2026-12-30 |
+| W-2 | When a check fails on the agent's change, the agent gets the output and one more round in the same session. When a check fails again, all of the agent's changes are dropped, and its IDs are `not-fixed` with the check as the reason. What plain code changed is kept. | user, 2026-12-30 |
+| W-3 | Plain code runs `go mod tidy` in each Go module the agent changed. Where a Dependabot alert gives the vulnerable versions, it also checks that none is left. | user, 2026-12-30 |
+| W-4 | A check that also fails on the scanned commit is not used in that run, because the change is not to blame. The record says so. | check amendment |
+| W-5 | When a check fails on Dependabot's changes, they are undone, and the agent gets their IDs with the output. When one fails on the image tags that plain code set, those are dropped and `not-fixed`. | check amendment |
 
 ## Risks & Mitigations
 
@@ -329,7 +334,9 @@ For the image amendment:
 | The scan-plan job pulls images with the repository's registry credentials, and runs `helm template` on the checkout. | Code in the default branch could read those credentials. | It already runs Gradle and the Mend CLI with the Mend secrets. The default branch is reviewed code. | Accepted. |
 | GitHub's processing of vuln-bot's SARIF is tested only against a fake. | Alerts could look wrong, or be matched differently between uploads. | The plan stage waits for GitHub's verdict on the upload and fails when it is rejected. The first `issues` run in a repository is checked by hand, twice (docs/installing.md). | To verify on the first upload. |
 | Dependabot's PR pulls in a new release that is itself malicious. | Bot PRs run CI with repository secrets before a person reviews them. | The same holds for a version bob picks, and for any PR by a person. vuln-bot runs nothing from the change itself. | Accepted, as the first risk in this table. |
-| The scan-plan job's token may not be allowed to read Dependabot's errors, which only GraphQL has. | The agent does not learn why Dependabot failed. | The run goes on without them, and the record says so (V-4). | To verify on the first run. |
+| The scan-plan job's token may not be allowed to read Dependabot's errors, which only GraphQL has. | The agent does not learn why Dependabot failed. | The run goes on without them, and the record says so (V-4). | Verified on a dry run, 2026-12-30. |
+| One update in the agent's change breaks a check and the agent cannot find which. | All of its updates are dropped, also the good ones. | The second round tells it to undo the update that breaks the check and to report that ID. | Accepted. One session per library group (Alternative O) would remove it. |
+| A check fails now and then without a cause in the change. | The agent works on a failure that is not its own, or good updates are dropped. | Checks are builds, not test suites (docs/installing.md). A retry run tries the IDs again. | Accepted. |
 | The branch `vuln-bot-state` is deleted, or an attempt could not be written to it. | Blocked IDs are tried again once. | A failed write fails the publish job. Open PRs are found without the branch (T-7). | Accepted. |
 
 ## Critical User Journeys (CUJs)
@@ -921,6 +928,8 @@ The fix stage refuses to start bob otherwise, and records the error as `config`.
     *   There is one correction round when the result block is missing or
         invalid. A `validate` callback that `fix.ts` passes in decides whether
         it is.
+    *   There is one more round when a check fails (W-2). The checks run inside
+        the session limit, and their time does not count as idle.
 *   **Stopping.** Stopping happens on any limit, and on an abort from pi's
     `session_shutdown`, in this order:
     1.  send `session/cancel`;
@@ -1164,6 +1173,37 @@ the agent's session failed, and the version must be the one the plan checked.
 
 Dependabot's own PRs stay open, with a red CI, until vuln-bot's PR is merged.
 Dependabot then closes them, because the update is no longer needed.
+
+### vuln-bot checks the agent's work (amendment, W-1 to W-5)
+
+**Why.** The prompt told the agent to build and test its change, and to answer
+`fixed` only when both pass. It reported a major-version override as fixed
+after running some unit tests, and said in its note that it had not built the
+project. The production build failed in the PR's CI: a dependent package
+imports files that the new major version no longer has. More text in the prompt
+does not make an agent follow it, and running a build needs no judgment.
+
+**The checks** (`src/stages/checks.ts`) are in the repository's
+`settings.json`. Each has a name, a bash command, the directory it runs in, and
+the paths that make it run when they change. A check must install what it
+needs, because the installed packages may be those of another tree.
+
+**When they run:**
+
+1.  After Dependabot's changes, then after the image tags (W-5).
+2.  Each time the agent answers with at least one `fixed` ID: first
+    `go mod tidy` (W-3), then the checks, then the vulnerable versions.
+
+What a check changes in the working tree is undone, so a build cannot add files
+to the patch. The commands do not get the job's secrets.
+
+**A failure** is tried once more on the scanned commit (W-4), and goes to the
+agent only when it passes there. The agent gets the end of the output, and is
+told to fix the cause or to undo that update and report its ID.
+
+**What this is not.** The checks are for quality, not security: the agent
+controls the machine they run on. The publish job still treats everything from
+the fix job as untrusted, and CI on the PR has the last word.
 
 ### Image findings (amendment, I-1 to I-14)
 

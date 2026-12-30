@@ -115,15 +115,16 @@ export function decideOutcomes(ids: readonly string[], fix: FixArtifacts | undef
   if (fix.session === undefined) return all(ids, "refused", fix.sessionError ?? "no session.json");
   // What plain code or the plan decided: the version the result must name.
   const targets = new Map(
-    findings.flatMap((f): Array<[string, { to: string; plain: boolean }]> => {
-      if (f.image?.target !== undefined) return [[canonicalId(f.id), { to: f.image.target.to, plain: f.image.target.edit === "plain" }]];
-      if (f.dependabot?.update !== undefined) return [[canonicalId(f.id), { to: f.dependabot.update.to, plain: true }]];
+    findings.flatMap((f): Array<[string, { to: string; plain: boolean; exact: boolean }]> => {
+      if (f.image?.target !== undefined) return [[canonicalId(f.id), { to: f.image.target.to, plain: f.image.target.edit === "plain", exact: true }]];
+      // When Dependabot's version fails the repository's checks, the agent may choose another (W-5).
+      if (f.dependabot?.update !== undefined) return [[canonicalId(f.id), { to: f.dependabot.update.to, plain: true, exact: false }]];
       return [];
     }),
   );
   const byId = new Map((fix.result?.results ?? []).map((r) => [canonicalId(r.id), r]));
   const ending = sessionEnding(fix.session, fix);
-  const decided = new Set(ending === undefined ? ids : ids.filter((id) => targets.get(id)?.plain === true && byId.get(id)?.status === "fixed"));
+  const decided = new Set(ending === undefined ? ids : ids.filter((id) => targets.get(id)?.plain === true && byId.get(id)?.status === "fixed" && byId.get(id)?.to === targets.get(id)?.to));
   if (ending !== undefined && decided.size === 0) return all(ids, ending.outcome, ending.reason);
 
   const claims = checkClaims(fix.result!, ids);
@@ -132,7 +133,7 @@ export function decideOutcomes(ids: readonly string[], fix: FixArtifacts | undef
   for (const id of fixed) {
     const t = targets.get(id);
     const to = byId.get(id)!.to;
-    if (t !== undefined && to !== t.to) return all(ids, "refused", `check target: ${id} was to go to ${t.to}, but the result says ${to || "nothing"}`);
+    if (t?.exact === true && to !== t.to) return all(ids, "refused", `check target: ${id} was to go to ${t.to}, but the result says ${to || "nothing"}`);
   }
   if (fixed.length > 0) {
     if (fix.patch.trim() === "") return all(ids, "refused", "check patch: the agent reported fixes, but the patch is empty");

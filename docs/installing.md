@@ -102,11 +102,45 @@ the defaults key by key, and its agents over the default agents by name:
 | `vulnBot.issueLabels` | none: labels for the issues vuln-bot opens, next to `vuln-bot`. Missing ones are created; issues that already exist are not relabelled |
 | `vulnBot.tracker` | `issues`; `alerts` uses the Security tab, see [Code scanning alerts](#code-scanning-alerts-instead-of-issues-optional) |
 | `vulnBot.dependabot` | `false`: read the open Dependabot alerts too, see [Dependabot alerts](#dependabot-alerts-optional) |
-| `vulnBot.limits.sessionMinutes` | 45 |
+| `vulnBot.checks` | none: commands that must pass before a change becomes a PR, see [Checks](#checks) |
+| `vulnBot.limits.sessionMinutes` | 45, checks of the agent's work included |
 | `vulnBot.limits.idleMinutes` | 20 |
 
 In `acp.json`, `${ACTION_ROOT}` is the vuln-bot install, and a `command` of
 `node` is the Node that runs vuln-bot.
+
+### Checks
+
+Agents do not always build what they change. List the commands that show a
+dependency update works, and vuln-bot runs them itself:
+
+```json
+{ "vulnBot": { "checks": [
+  { "name": "UI build", "directory": "ui", "run": "npm ci --ignore-scripts && npm run build", "minutes": 15 },
+  { "name": "Go build", "paths": ["go.mod", "go.sum"], "run": "go build ./... && go vet ./..." }
+] } }
+```
+
+| Field | What |
+| --- | --- |
+| `name` | Shown in the summary and in notes |
+| `run` | A bash command. It passes when it exits with 0 |
+| `directory` | Where it runs; the root by default |
+| `paths` | The files and directories that make it run when they change; its `directory` by default |
+| `minutes` | The time it may take, 10 by default |
+
+- When one fails, the agent gets the output and one chance to correct its
+  change. When one fails again, the agent's changes are dropped and its IDs are
+  `not-fixed`.
+- **Choose builds, not full test suites.** The PR's CI runs those, the time
+  counts towards the session limit, and a test that fails now and then would
+  drop good updates.
+- **A check must install what it needs,** from the lockfile.
+- **It gets no secrets.** Fetch private packages in the job's set-up steps, so
+  that they come from a cache.
+- A check that also fails without the change is not used in that run.
+- `go mod tidy` needs no check: vuln-bot runs it in each module the agent
+  changed.
 
 ## 3. The workflow
 
@@ -123,7 +157,8 @@ Copy [`workflows/vuln-bot.yml`](../workflows/vuln-bot.yml) to
    the CLI into `$RUNNER_TEMP`, not the checkout.
 3. **Add the build set-up bob needs** to the fix job: the toolchain, test
    prerequisites and the environment variables its builds need. bob follows
-   the repository's `AGENTS.md` for building and testing.
+   the repository's `AGENTS.md` for building and testing. Then list the
+   [checks](#checks) that vuln-bot runs on its change.
 
 4. **List the shipped images,** if the repository ships any: see
    [Images](#images-optional).

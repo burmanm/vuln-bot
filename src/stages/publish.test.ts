@@ -290,7 +290,10 @@ describe("Dependabot's changes", () => {
     decideOutcomes(["CVE-1", "CVE-2"], { session: { ...FINISHED, ...session }, result: { results }, patch: "diff" }, () => ({ ok: true }), [taken, F2]).map((x) => x.outcome);
 
   test("V-1: it counts when the agent's session failed on another ID", () => assert.deepEqual(outcomes({ endedBy: "cancelled" }, [done()]), ["pr-opened", "timed-out"]));
-  test("another version than the plan checked: everything is refused", () => assert.deepEqual(outcomes({}, [done("7.8.7")]), ["refused", "refused"]));
+  test("W-5: another version is the agent's work, so it counts only when the session finished", () => {
+    assert.deepEqual(outcomes({}, [done("7.8.7"), entry("CVE-2", "fixed")]), ["pr-opened", "pr-opened"]);
+    assert.deepEqual(outcomes({ endedBy: "cancelled" }, [done("7.8.7")]), ["timed-out", "timed-out"]);
+  });
 
   test("the PR body names Dependabot's PRs, and links the alert on this repository", async () => {
     const s = setup({ tracker: "alerts", mode: "dry-run", findings: [taken, F2], result: { results: [done(), entry("CVE-2", "fixed")] } });

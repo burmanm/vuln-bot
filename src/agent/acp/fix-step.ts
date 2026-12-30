@@ -17,7 +17,9 @@
  *   briefly for processes holding its pipes, so no Gradle JVM outlives it.
  *   The process-group handling follows review-bot src/setup/installer.ts at
  *   commit 7fcb9d0.
- * - One correction round when `validate` rejects the final text.
+ * - One correction round when `validate` rejects the final text. `check` may
+ *   then send the agent back to work in the same session (W-2). The session
+ *   limit goes on while it runs; the idle limit does not.
  */
 import { performance } from "node:perf_hooks";
 import type { AcpAgentConfig } from "../../config.ts";
@@ -58,6 +60,8 @@ export interface FixSessionRequest {
   prompt: string;
   /** undefined when the final text is acceptable, else why not (sent back in the correction round). */
   validate(finalText: string): string | undefined;
+  /** Checks the agent's work once its answer is valid. Returns the next prompt, or undefined to finish. */
+  check?(finalText: string, signal: AbortSignal): Promise<string | undefined>;
   limits: FixLimits;
   signal?: AbortSignal;
   /** The environment the agent inherits; default process.env. */
@@ -146,10 +150,13 @@ export async function runFixSession(req: FixSessionRequest): Promise<FixSessionR
   let stopCause = "";
   let promptSettled: Promise<unknown> = Promise.resolve();
   let conn: AcpConnection | undefined;
+  const checkStop = new AbortController();
+  let checking = false;
 
   const stop = (cause: string): void => {
     if (stopping !== undefined) return;
     stopCause = cause;
+    checkStop.abort();
     onStopRequested();
     stopping = (async (): Promise<EndedBy> => {
       const pgid = conn?.pid;
@@ -169,7 +176,7 @@ export async function runFixSession(req: FixSessionRequest): Promise<FixSessionR
   let idleTimer: NodeJS.Timeout | undefined;
   const resetIdle = () => {
     clearTimeout(idleTimer);
-    if (stopping === undefined) idleTimer = setTimeout(() => stop(`no ACP message for ${Math.round(req.limits.idleMs / 1000)} s`), req.limits.idleMs);
+    if (stopping === undefined && !checking) idleTimer = setTimeout(() => stop(`no ACP message for ${Math.round(req.limits.idleMs / 1000)} s`), req.limits.idleMs);
   };
   const sessionTimer = setTimeout(() => stop(`the session limit of ${Math.round(req.limits.sessionMs / 1000)} s`), Math.max(0, req.limits.sessionMs));
   const onAbort = () => stop("the run was cancelled");
@@ -249,7 +256,8 @@ export async function runFixSession(req: FixSessionRequest): Promise<FixSessionR
     }
 
     let text = req.prompt;
-    for (let correction = 0; ; correction++) {
+    let corrections = 0;
+    for (;;) {
       roundText = "";
       sessionStarted = true;
       const prompt = conn.request<{ stopReason?: unknown }>("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
@@ -259,9 +267,26 @@ export async function runFixSession(req: FixSessionRequest): Promise<FixSessionR
       finalText = roundText;
       stopReason = typeof response?.stopReason === "string" ? response.stopReason : undefined;
       if (stopReason === "cancelled") throw new Failure("agent", "the ACP agent cancelled the prompt by itself");
-      if (correction >= req.limits.maxCorrections) break;
       const problem = req.validate(finalText);
-      if (problem === undefined) break;
+      if (problem === undefined) {
+        if (req.check === undefined) break;
+        checking = true;
+        clearTimeout(idleTimer);
+        const check = req.check(finalText, checkStop.signal);
+        const next = await untilStopped(check);
+        if (next === STOPPED) {
+          // It puts the working tree back before it ends.
+          await check.catch(() => {});
+          throw STOPPED;
+        }
+        checking = false;
+        resetIdle();
+        if (next === undefined) break;
+        corrections = 0;
+        text = next;
+        continue;
+      }
+      if (corrections++ >= req.limits.maxCorrections) break;
       text = `Your final answer could not be read: ${problem}\n\nReply with only the corrected json block, in the format the task asked for: one entry for each requested ID.`;
     }
   } catch (e) {

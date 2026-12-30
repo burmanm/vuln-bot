@@ -28,7 +28,7 @@ describe("agent directories", () => {
       "acp.json": { agents: { other: { command: "/usr/bin/other-agent", env: { A: "1" }, model: "m-1" } } },
     });
     const c = readAgentConfig(repo, { defaultDir: dir(DEFAULT), root: "/r" });
-    assert.deepEqual(c.settings, { fixer: "other", commitPrefix: "chore(deps):", reviewers: ["alice"], issueLabels: [], tracker: "issues", dependabot: false, limits: { sessionMinutes: 45, idleMinutes: 5 } });
+    assert.deepEqual(c.settings, { fixer: "other", commitPrefix: "chore(deps):", reviewers: ["alice"], issueLabels: [], tracker: "issues", dependabot: false, checks: [], limits: { sessionMinutes: 45, idleMinutes: 5 } });
     assert.deepEqual(Object.keys(c.agents).sort(), ["bob", "other"]);
     assert.deepEqual(c.fixer, { command: "/usr/bin/other-agent", env: { A: "1" }, model: "m-1" });
   });
@@ -159,4 +159,18 @@ test("vulnBot.tracker and --retry (T-1, T-8)", () => {
   assert.equal(parseOptions(["--retry", "true", "--ids", "CVE-1"], {}).retry, true);
   assert.throws(() => parseOptions(["--retry", "true"], {}), /--retry needs --ids/);
   assert.throws(() => parseOptions(["--retry", "yes", "--ids", "CVE-1"], {}), /true or false/);
+});
+
+test("vulnBot.checks (W-1)", () => {
+  const read = (checks: unknown) => {
+    const dir = mkdtempSync(join(tmpdir(), "vuln-bot-settings-"));
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ vulnBot: { checks } }));
+    return readAgentConfig(dir).settings.checks;
+  };
+  const ok = [{ name: "UI build", run: "npm run build", directory: "ui", minutes: 15 }, { name: "Go", run: "go build ./...", directory: ".", paths: ["go.mod", "pkg"] }];
+  assert.deepEqual(read(ok), ok);
+  const one = { name: "a", run: "true" };
+  for (const bad of ["x", [{ name: "a" }], [{ ...one, name: "a\nb" }], [one, one], [{ ...one, directory: "../x" }], [{ ...one, paths: ["/etc"] }], [{ ...one, paths: [".github/x"] }], [{ ...one, minutes: 0 }], [{ ...one, timeout: 1 }]]) {
+    assert.throws(() => read(bad), UsageError, JSON.stringify(bad));
+  }
 });

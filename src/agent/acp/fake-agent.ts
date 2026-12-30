@@ -9,7 +9,8 @@
  *
  * Scenarios:
  *   fix         write FAKE_WRITE files, ask for permission, answer FAKE_FINAL_TEXT
- *               (then FAKE_CORRECTED_TEXT in a correction round)
+ *               (then write FAKE_WRITE_2 and answer FAKE_CORRECTED_TEXT in a
+ *               second round)
  *   permission  ask with reject_once first, allow_once second, allow_always third
  *   silent      say nothing for FAKE_SILENT_MS, then answer
  *   hang        wait for session/cancel, then end the prompt as cancelled
@@ -68,8 +69,8 @@ if (scenario === "stubborn") {
   });
 }
 
-function writeFiles(): void {
-  for (const entry of (process.env.FAKE_WRITE ?? "").split("\n").filter((l) => l.includes("="))) {
+function writeFiles(files: string | undefined = process.env.FAKE_WRITE): void {
+  for (const entry of (files ?? "").split("\n").filter((l) => l.includes("="))) {
     const eq = entry.indexOf("=");
     const path = join(process.cwd(), entry.slice(0, eq));
     mkdirSync(dirname(path), { recursive: true });
@@ -131,6 +132,8 @@ async function onRequest(method: string, params: Record<string, unknown>): Promi
             log({ edit: await call("session/request_permission", { sessionId, toolCall: { toolCallId: "t1", title: "Edit gradle.properties", kind: "edit" }, options: [{ optionId: "y", name: "Allow", kind: "allow_once" }] }) });
             writeFiles();
             update(sessionId, { sessionUpdate: "tool_call", toolCallId: "t2", title: "./gradlew build", kind: "execute", status: "completed" });
+          } else {
+            writeFiles(process.env.FAKE_WRITE_2 ?? "");
           }
           say(sessionId, finalText(prompts));
           return { stopReason: "end_turn" };

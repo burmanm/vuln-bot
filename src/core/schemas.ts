@@ -117,6 +117,23 @@ export const ImageInfo = Type.Object(
 );
 export type ImageInfo = Static<typeof ImageInfo>;
 
+/** A command of the repository that must pass on a change (W-1). Operator configuration only. */
+export const CheckConfig = Type.Object(
+  {
+    name: Type.String({ minLength: 1, maxLength: 60, pattern: "^[^\\r\\n`]+$" }),
+    /** Run with bash. It must install what it needs: the installed packages may be another commit's. */
+    run: Type.String({ minLength: 1 }),
+    /** Where it runs; the root by default. */
+    directory: Type.Optional(Type.String({ minLength: 1 })),
+    /** The files and directories that make it run when they change; its directory by default. */
+    paths: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1 })),
+    /** Default 10. */
+    minutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: 60 })),
+  },
+  { additionalProperties: false },
+);
+export type CheckConfig = Static<typeof CheckConfig>;
+
 /** One Dependabot alert as a check: the package's versions in this range are vulnerable in this manifest. */
 export const VulnerableRange = Type.Object({ package: Type.String({ minLength: 1 }), manifest: Type.String({ minLength: 1 }), range: Type.String({ minLength: 1 }) }, { additionalProperties: false });
 export type VulnerableRange = Static<typeof VulnerableRange>;

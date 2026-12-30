@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Value } from "typebox/value";
 import { BOT_LABEL } from "./core/planner.ts";
-import { canonicalId, ImagesConfig, type Mode, MODES, schemaErrors, SEVERITIES, type Severity, type Tracker, TRACKERS } from "./core/schemas.ts";
+import { canonicalId, CheckConfig, ImagesConfig, type Mode, MODES, schemaErrors, SEVERITIES, type Severity, type Tracker, TRACKERS } from "./core/schemas.ts";
 
 /** The vuln-bot install root (the directory holding package.json and node_modules). */
 export const ACTION_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -182,6 +182,8 @@ export interface Settings {
   /** Read the repository's open Dependabot alerts next to the Mend report (S-3). */
   dependabot: boolean;
   limits: { sessionMinutes: number; idleMinutes: number };
+  /** Commands that must pass on a change before it becomes a PR (W-1). */
+  checks: CheckConfig[];
   /** The images the repository ships and how each is updated (I-8). */
   images?: ImagesConfig;
 }
@@ -193,7 +195,7 @@ export interface AgentConfig {
   fixer: AcpAgentConfig;
 }
 
-export const DEFAULT_SETTINGS: Settings = { fixer: "bob", commitPrefix: "chore(deps):", reviewers: [], issueLabels: [], tracker: "issues", dependabot: false, limits: { sessionMinutes: 45, idleMinutes: 20 } };
+export const DEFAULT_SETTINGS: Settings = { fixer: "bob", commitPrefix: "chore(deps):", reviewers: [], issueLabels: [], tracker: "issues", dependabot: false, checks: [], limits: { sessionMinutes: 45, idleMinutes: 20 } };
 
 const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -281,6 +283,18 @@ function validImages(v: unknown): ImagesConfig {
   return v;
 }
 
+function validChecks(v: unknown): CheckConfig[] {
+  if (!Array.isArray(v) || v.length > 20) throw new UsageError("vulnBot.checks must be a list of at most 20 checks");
+  const names = new Set<string>();
+  for (const c of v) {
+    if (!Value.Check(CheckConfig, c)) throw new UsageError(`vulnBot.checks is not valid: ${schemaErrors(CheckConfig, c)}`);
+    if (names.has(c.name)) throw new UsageError(`vulnBot.checks: ${JSON.stringify(c.name)} is listed twice`);
+    names.add(c.name);
+    for (const p of [...(c.directory !== undefined && c.directory !== "." ? [c.directory] : []), ...(c.paths ?? [])]) if (!safePath(p)) throw new UsageError(`vulnBot.checks: ${JSON.stringify(p)} is not a path inside the repository that a patch may change`);
+  }
+  return v as CheckConfig[];
+}
+
 function validSettings(v: Record<string, unknown>): Settings {
   const s: Settings = { ...DEFAULT_SETTINGS, limits: { ...DEFAULT_SETTINGS.limits } };
   if (v.fixer !== undefined) {
@@ -309,6 +323,7 @@ function validSettings(v: Record<string, unknown>): Settings {
     if (typeof v.dependabot !== "boolean") throw new UsageError("vulnBot.dependabot must be true or false");
     s.dependabot = v.dependabot;
   }
+  if (v.checks !== undefined) s.checks = validChecks(v.checks);
   if (v.images !== undefined) s.images = validImages(v.images);
   const limits = v.limits;
   if (limits !== undefined) {

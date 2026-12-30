@@ -10,7 +10,7 @@ const FAKE = join(dirname(fileURLToPath(import.meta.url)), "fake-agent.ts");
 const LIMITS: FixLimits = { sessionMs: 20_000, idleMs: 20_000, cancelGraceMs: 500, termGraceMs: 500, maxCorrections: 1 };
 const GOOD = '```json\n{"results": []}\n```';
 
-function run(scenario: string, o: { env?: Record<string, string>; limits?: Partial<FixLimits>; agentEnv?: Record<string, string>; model?: string; signal?: AbortSignal; command?: string; validate?: (t: string) => string | undefined } = {}) {
+function run(scenario: string, o: { env?: Record<string, string>; limits?: Partial<FixLimits>; agentEnv?: Record<string, string>; model?: string; signal?: AbortSignal; command?: string; validate?: (t: string) => string | undefined; check?: (t: string, signal: AbortSignal) => Promise<string | undefined> } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "vuln-bot-fix-step-"));
   const logFile = join(cwd, "..", `${cwd.split("/").pop()}.log`);
   const result = runFixSession({
@@ -18,6 +18,7 @@ function run(scenario: string, o: { env?: Record<string, string>; limits?: Parti
     cwd,
     prompt: "Fix CVE-1.",
     validate: o.validate ?? ((t) => (t.includes("```json") ? undefined : "no json block")),
+    ...(o.check ? { check: o.check } : {}),
     limits: { ...LIMITS, ...o.limits },
     ...(o.signal ? { signal: o.signal } : {}),
     env: { PATH: process.env.PATH ?? "", FAKE_ACP_LOG: logFile, FAKE_FINAL_TEXT: GOOD, ...o.env },
@@ -92,7 +93,8 @@ describe("runFixSession", { timeout: 60_000 }, () => {
   });
 
   test("the idle limit stops a silent agent, and cancel is honoured: cancelled", async () => {
-    const r = run("hang", { limits: { idleMs: 300 } });
+    // Long enough for the agent to start on a busy machine.
+    const r = run("hang", { limits: { idleMs: 1500 } });
     const out = await r.result;
     assert.equal(out.session.endedBy, "cancelled");
     assert.match(out.error ?? "", /no ACP message/);
@@ -135,6 +137,38 @@ describe("runFixSession", { timeout: 60_000 }, () => {
     assert.equal(out.session.endedBy, "error");
     assert.equal(out.session.errorKind, "agent");
     assert.equal(out.session.started, true);
+  });
+
+  test("a check sends the agent back to work; its time does not count as idle", async () => {
+    const seen: string[] = [];
+    const r = run("fix", {
+      validate: () => undefined,
+      env: { FAKE_FINAL_TEXT: "one", FAKE_CORRECTED_TEXT: "two" },
+      limits: { idleMs: 1500 },
+      check: async (text: string) => {
+        seen.push(text);
+        await new Promise((resolve) => setTimeout(resolve, seen.length === 1 ? 2000 : 0));
+        return seen.length === 1 ? "try again" : undefined;
+      },
+    });
+    const out = await r.result;
+    assert.equal(out.session.endedBy, "finished", out.error);
+    assert.deepEqual(seen, ["one", "two"]);
+    assert.equal(out.finalText, "two");
+    assert.equal(r.log().filter((e) => e.prompt).at(-1)!.text, "try again");
+  });
+
+  test("a stop during a check: the check is told, and the runner waits for it", async () => {
+    let cleaned = false;
+    const out = await run("fix", {
+      validate: () => undefined,
+      env: { FAKE_FINAL_TEXT: "one" },
+      limits: { sessionMs: 2000 },
+      check: (_: string, signal: AbortSignal) => new Promise<undefined>((resolve) => signal.addEventListener("abort", () => setTimeout(() => ((cleaned = true), resolve(undefined)), 200))),
+    }).result;
+    assert.equal(out.session.endedBy, "cancelled");
+    assert.match(out.error ?? "", /session limit/);
+    assert.equal(cleaned, true);
   });
 
   test("AUTH_REQUIRED: error/provider", async () => {

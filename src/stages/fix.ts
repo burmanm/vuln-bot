@@ -3,7 +3,9 @@
  * Dependabot has already made (V-1) and updates the image tags it can (I-9),
  * one ACP session with the agent covers the rest, if any, then
  * plain code writes what happened. A failed session does not lose plain
- * code's edits: the patch then holds those alone.
+ * code's edits: the patch then holds those alone. The repository's checks run
+ * on each part of the change, and on the agent's work inside its session, so
+ * that it can still correct it (W-1, W-2).
  *
  * 1. `plan.json` must read, and the checkout's HEAD must be the scanned
  *    commit; for Mend findings, the repository must have a build the prompt
@@ -23,13 +25,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Value } from "typebox/value";
 import { DEFAULT_LIMITS, type FixSessionResult, runFixSession } from "../agent/acp/fix-step.ts";
-import { buildFixPrompt } from "../agent/prompt.ts";
+import { buildFixPrompt, checkFailurePrompt } from "../agent/prompt.ts";
 import { extractResult } from "../agent/result.ts";
 import { type AgentConfig, type Options, readAgentConfig } from "../config.ts";
 import { type Finding, type FixResultEntry, Plan, schemaErrors, type Session } from "../core/schemas.ts";
 import { detectEcosystems, ECOSYSTEM_NAMES } from "../ecosystems/index.ts";
 import { appendSummary, redact, writeRecord } from "../record.ts";
 import { versions } from "../versions.ts";
+import { type CheckFailure, Checker, failedChecks, lastLines } from "./checks.ts";
 import { errorText, type StageContext } from "./context.ts";
 import { checkRanges } from "./dependabot-updates.ts";
 import { FIX_FILES } from "./fix-files.ts";
@@ -51,17 +54,41 @@ interface PlainEdits {
   handedOver: Record<string, string>;
 }
 
-/** Apply Dependabot's changes (V-1), then every image target that needs no judgment (I-9). */
-function plainEdits(checkout: string, plan: Plan): PlainEdits {
+/** How often the agent may go back to work after a failed check (W-2). */
+const CHECK_ROUNDS = 1;
+
+/** Apply Dependabot's changes (V-1), then every image target that needs no judgment (I-9). Each group is kept only when the checks pass. */
+async function plainEdits(checkout: string, plan: Plan, checker: Checker, signal?: AbortSignal): Promise<PlainEdits> {
   const out: PlainEdits = { entries: [], files: [], left: [], handedOver: {} };
-  // The plan stage tried this patch on the same commit.
-  if (plan.dependabotPatch !== undefined) applyPatch(plan.dependabotPatch, checkout);
+  const verify = (from: string, phase: string) => checker.verify(from, { phase, tidy: false, ...(signal ? { signal } : {}) });
+
+  const taken = plan.fix.findings.filter((f) => f.dependabot?.update !== undefined);
+  let update: string | undefined;
+  if (taken.length > 0) {
+    if (plan.dependabotPatch === undefined) throw new Error(`the plan has no patch for ${taken[0]!.id}`);
+    // The plan stage tried this patch on the same commit.
+    applyPatch(plan.dependabotPatch, checkout);
+    const failures = await verify(plan.scanSha, "Dependabot's changes");
+    if (failures.length > 0) {
+      checker.restore(plan.scanSha);
+      update = `Dependabot's change was applied, but then this failed: ${failedChecks(failures)}. The end of the output:\n\n${lastLines(failures, 2000)}`;
+    }
+  }
+
+  const before = checker.snapshot();
+  const images: FixResultEntry[] = [];
   for (const f of plan.fix.findings) {
-    const update = f.dependabot?.update;
-    if (update !== undefined) {
-      if (plan.dependabotPatch === undefined) throw new Error(`the plan has no patch for ${f.id}`);
-      out.files = [...new Set([...out.files, ...update.files])];
-      out.entries.push({ id: f.id, status: "fixed", from: update.from, to: update.to, files: update.files, note: `vuln-bot applied the change of Dependabot's PR ${update.prs.join(", ")} without an agent, and checked that no vulnerable version is left in the lockfile or module file.` });
+    const d = f.dependabot;
+    if (d?.update !== undefined) {
+      const { update: made, ...rest } = d;
+      if (update !== undefined) {
+        // W-5: the agent looks for another way.
+        out.handedOver[f.id] = update;
+        out.left.push({ ...f, dependabot: { ...rest, error: update } });
+        continue;
+      }
+      out.files = [...new Set([...out.files, ...made.files])];
+      out.entries.push({ id: f.id, status: "fixed", from: made.from, to: made.to, files: made.files, note: `vuln-bot applied the change of Dependabot's PR ${made.prs.join(", ")} without an agent, and checked that no vulnerable version is left in the lockfile or module file.` });
       continue;
     }
     const t = f.image?.target;
@@ -71,14 +98,39 @@ function plainEdits(checkout: string, plan: Plan): PlainEdits {
     }
     try {
       const files = applyTagTarget(checkout, f.image, t);
-      out.files = [...new Set([...out.files, ...files])];
-      out.entries.push({ id: f.id, status: "fixed", from: t.from, to: t.to, files, note: `vuln-bot set the tag without an agent. The scan of ${t.digest} clears ${t.clears.length} vulnerabilities; ${t.remaining} remain.` });
+      images.push({ id: f.id, status: "fixed", from: t.from, to: t.to, files, note: `vuln-bot set the tag without an agent. The scan of ${t.digest} clears ${t.clears.length} vulnerabilities; ${t.remaining} remain.` });
     } catch (e) {
       out.handedOver[f.id] = errorText(e);
       out.left.push(f);
     }
   }
+  if (images.length > 0) {
+    const failures = await verify(before, "image tags");
+    if (failures.length > 0) {
+      checker.restore(before);
+      // vuln-bot chose these versions, so there is nothing for the agent to decide.
+      out.entries.push(...images.map((e) => ({ ...e, ...failedNote(failures) })));
+    } else {
+      out.files = [...new Set([...out.files, ...images.flatMap((e) => e.files)])];
+      out.entries.push(...images);
+    }
+  }
   return out;
+}
+
+/** The result of an ID whose change was dropped because of the checks. */
+function failedNote(failures: readonly CheckFailure[]): { status: "not-fixed"; note: string } {
+  return { status: "not-fixed", note: `The change was dropped, because these checks fail with it: ${failedChecks(failures)}. ${lastLines(failures)}`.trim() };
+}
+
+/** The agent's fixed IDs that still resolve a vulnerable version, where the alert says which versions those are (W-3). */
+function stillVulnerable(checkout: string, results: readonly FixResultEntry[], findings: readonly Finding[]): CheckFailure[] {
+  const byId = new Map(findings.map((f) => [f.id, f]));
+  return results.flatMap((r) => {
+    const ranges = byId.get(r.id)?.dependabot?.vulnerable;
+    const now = r.status === "fixed" && ranges !== undefined ? checkRanges(reader(checkout), ranges) : undefined;
+    return now === undefined || now.vulnerable.length === 0 ? [] : [{ name: `The vulnerable version of ${r.id} is gone`, why: "still there", output: `${[...new Set(ranges!.map((x) => `${x.package} in ${x.manifest}`))].join(", ")} still resolves ${now.vulnerable.join(", ")}.` }];
+  });
 }
 
 export async function runFixStage(o: Options, ctx: StageContext): Promise<number> {
@@ -102,10 +154,17 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
   let outcome: { session: Session; error?: string; run?: FixSessionResult };
   let plain: PlainEdits = { entries: [], files: [], left: [], handedOver: {} };
   let plainPatch = "";
+  let checker: Checker | undefined;
+  /** What failed after the agent's last answer. */
+  let failures: CheckFailure[] = [];
+  /** The tree before the agent started. */
+  let before = "";
   if (!("session" in prepared)) {
     record.ids = prepared.plan.fix.ids;
     try {
-      plain = plainEdits(o.checkout, prepared.plan);
+      checker = new Checker({ checkout: o.checkout, sha: prepared.plan.scanSha, checks: prepared.agent.settings.checks, env, ...(o.deadline !== undefined ? { timeLeft: () => o.deadline! - now() } : {}) });
+      plain = await plainEdits(o.checkout, prepared.plan, checker, ctx.signal);
+      before = checker.snapshot();
       if (plain.entries.length > 0) plainPatch = makePatch(o.checkout, prepared.plan.scanSha).patch;
     } catch (e) {
       prepared = configError(`plain code cannot make its updates: ${errorText(e)}`);
@@ -116,18 +175,20 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
   if ("session" in prepared) {
     outcome = prepared;
   } else if (plain.left.length === 0) {
-    io.stderr(`vuln-bot: plain code made ${plain.entries.length} update(s); nothing is left for the agent\n`);
-    outcome = { session: { started: false, agent: false, treeChanged: true, endedBy: "finished", wallMs: 0, toolCalls: 0 } };
+    io.stderr(`vuln-bot: plain code made ${plain.entries.filter((e) => e.status === "fixed").length} update(s); nothing is left for the agent\n`);
+    outcome = { session: { started: false, agent: false, treeChanged: plainPatch !== "", endedBy: "finished", wallMs: 0, toolCalls: 0 } };
   } else {
     const { plan, agent } = prepared;
     const ids = plain.left.map((f) => f.id);
+    const checks = agent.settings.checks;
     const ecosystems = detectEcosystems(o.checkout);
     record.ecosystems = ecosystems.map((e) => e.name);
-    const prompt = buildFixPrompt(plain.left, ecosystems.map((e) => e.paragraph).join("\n\n"), o.repo ?? "this repository", plain.files);
+    const prompt = buildFixPrompt(plain.left, ecosystems.map((e) => e.paragraph).join("\n\n"), o.repo ?? "this repository", plain.files, checks);
     record.prompt = prompt;
     const sessionMs = Math.min(agent.settings.limits.sessionMinutes * 60_000, o.deadline !== undefined ? o.deadline - now() : Number.POSITIVE_INFINITY);
     record.limits = { sessionMs, idleMs: agent.settings.limits.idleMinutes * 60_000 };
     io.stderr(`vuln-bot: starting the agent for ${ids.join(", ")} (session limit ${Math.round(sessionMs / 60_000)} min)\n`);
+    let rounds = 0;
     const run = await runFixSession({
       agent: agent.fixer,
       cwd: o.checkout,
@@ -135,6 +196,16 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
       validate: (text) => {
         const r = extractResult(text);
         return "error" in r ? r.error : undefined;
+      },
+      check: async (text, signal) => {
+        failures = [];
+        const r = extractResult(text);
+        if ("error" in r || !r.results.some((x) => x.status === "fixed")) return undefined;
+        failures = await checker!.verify(before, { phase: `the agent's change, round ${rounds + 1}`, tidy: true, signal });
+        failures.push(...stillVulnerable(o.checkout, r.results, plain.left));
+        if (failures.length === 0 || rounds++ >= CHECK_ROUNDS) return undefined;
+        io.stderr(`vuln-bot: failed on the agent's change, which goes back to it: ${failedChecks(failures)}\n`);
+        return checkFailurePrompt(failures, ids);
       },
       limits: { ...DEFAULT_LIMITS, sessionMs: Math.max(0, sessionMs), idleMs: agent.settings.limits.idleMinutes * 60_000 },
       ...(ctx.signal ? { signal: ctx.signal } : {}),
@@ -150,6 +221,7 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
     const extracted = run !== undefined ? extractResult(run.finalText) : undefined;
     if (extracted !== undefined && "error" in extracted) record.resultError = extracted.error;
     let results = extracted !== undefined && "results" in extracted ? extracted.results : undefined;
+    const dropped = outcome.session.endedBy === "finished" && failures.length > 0;
     if (results !== undefined) {
       // Plain code's own IDs are not the agent's to report, and an image update is checked, not believed.
       const findings = new Map(plain.left.map((f) => [f.id, f]));
@@ -157,11 +229,12 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
       results = results.filter((r) => !mine.has(r.id)).map((r) => {
         const image = findings.get(r.id)?.image;
         const wrong = r.status === "fixed" && image?.target !== undefined ? checkTarget(o.checkout, image, image.target) : undefined;
+        if (dropped && r.status === "fixed") return { ...r, ...failedNote(failures) };
         return wrong === undefined ? r : { ...r, status: "not-fixed" as const, note: `The agent reported this as done, but ${wrong}. ${r.note}` };
       });
     }
     // Without plain edits the whole tree is the patch, whatever the agent said: the publish stage decides.
-    const agentWork = plain.entries.length === 0 || (outcome.session.endedBy === "finished" && (results ?? []).some((r) => r.status === "fixed"));
+    const agentWork = !dropped && (plain.entries.length === 0 || (outcome.session.endedBy === "finished" && (results ?? []).some((r) => r.status === "fixed")));
     if (outcome.session.started) {
       try {
         const made = makePatch(o.checkout, (prepared as { plan: Plan }).plan.scanSha);
@@ -187,6 +260,8 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
       record.finalText = run.finalText;
       record.stderr = run.stderr;
     }
+    if (checker !== undefined) record.checks = checker.log;
+    if (failures.length > 0) record.failedChecks = failures.map(({ name, why }) => ({ name, why }));
     record.session = outcome.session;
     record.error = outcome.error ?? null;
     record.finishedAt = new Date(now()).toISOString();
@@ -196,7 +271,7 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
     appendSummary(
       {
         title: "vuln-bot fix",
-        message: `${plain.entries.length > 0 ? `Plain code updated ${plain.entries.map((e) => e.id).join(", ")}. ` : ""}${outcome.session.agent === false ? "No agent was needed." : `The agent session ended: ${outcome.session.endedBy}${outcome.session.errorKind ? ` (${outcome.session.errorKind})` : ""}${outcome.error ? `: ${outcome.error}` : ""}. Tool calls: ${outcome.session.toolCalls}; wall time: ${Math.round(outcome.session.wallMs / 1000)} s; the tree ${outcome.session.treeChanged ? "changed" : "did not change"}.`}`,
+        message: `${plain.entries.length > 0 ? `Plain code updated ${plain.entries.filter((e) => e.status === "fixed").map((e) => e.id).join(", ") || "nothing"}. ` : ""}${outcome.session.agent === false ? "No agent was needed." : `The agent session ended: ${outcome.session.endedBy}${outcome.session.errorKind ? ` (${outcome.session.errorKind})` : ""}${outcome.error ? `: ${outcome.error}` : ""}. Tool calls: ${outcome.session.toolCalls}; wall time: ${Math.round(outcome.session.wallMs / 1000)} s; the tree ${outcome.session.treeChanged ? "changed" : "did not change"}.`}${checkSummary(checker?.log ?? [], dropped ? failures : [])}`,
         rows: [],
       },
       env,
@@ -209,12 +284,20 @@ export async function runFixStage(o: Options, ctx: StageContext): Promise<number
   }
 }
 
+function checkSummary(log: ReadonlyArray<Record<string, unknown>>, dropped: readonly CheckFailure[]): string {
+  if (log.length === 0 && dropped.length === 0) return "";
+  const ran = log.map((c) => `${String(c.name)} on ${c.on === "the change" ? String(c.phase) : String(c.on)}: ${c.ok === true ? "passed" : String(c.why)}`);
+  return ` Checks: ${ran.join("; ") || "none ran"}.${dropped.length > 0 ? ` The agent's change was dropped: ${failedChecks(dropped)}.` : ""}`;
+}
+
+/** Reads files of the working tree, by their path in the repository. */
+const reader = (checkout: string) => (path: string): string | undefined => (existsSync(join(checkout, path)) ? readFileSync(join(checkout, path), "utf8") : undefined);
+
 /** The agent works on top of plain code's changes, and a package manager may undo one. */
 function stillFixed(checkout: string, e: FixResultEntry, plan: Plan): FixResultEntry {
   const d = plan.fix.findings.find((f) => f.id === e.id)?.dependabot;
-  if (d?.update === undefined || d.vulnerable === undefined) return e;
-  const read = (path: string) => (existsSync(join(checkout, path)) ? readFileSync(join(checkout, path), "utf8") : undefined);
-  const now = checkRanges(read, d.vulnerable);
+  if (e.status !== "fixed" || d?.update === undefined || d.vulnerable === undefined) return e;
+  const now = checkRanges(reader(checkout), d.vulnerable);
   if (now !== undefined && now.vulnerable.length === 0) return e;
   return { ...e, status: "not-fixed", note: `vuln-bot applied Dependabot's change, but after the agent's work ${now === undefined ? "its versions cannot be read" : `${now.vulnerable.join(", ")} is back`}.` };
 }
